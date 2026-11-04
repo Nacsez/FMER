@@ -9,6 +9,13 @@ static struct{uint32_t config=1,sx_on;}usb;
 static uint32_t midi_in_overflow,sx_collect,updating,mo_w,mo_r,midi_tx_overflows,midi_tx_recovery,midi_tx_stop_pending;
 static constexpr unsigned MQ=64;
 static uint32_t output_queue[MQ];
+static uint32_t fm1_ms=123,ble_output_packets,ble_packet,ble_timestamp;
+static bool fmer_ble_ready,fmer_ble_abort,ble_accept=true;
+static int fmer_ble_send(uint32_t packet,uint32_t timestamp){
+ if(!ble_accept){fmer_ble_abort=true;return 0;}
+ ble_packet=packet;ble_timestamp=timestamp;return 1;
+}
+#define FMER_EXPERIMENTAL_BLE 1
 static std::vector<uint32_t> input,source,sysex;
 static int midi_enqueue(uint32_t p,uint32_t s){input.push_back(p);source.push_back(s);return 1;}
 static void sysex_byte(uint8_t b){sysex.push_back(b);}
@@ -34,5 +41,15 @@ int main(){
  mo_w=mo_r+MQ;check(!midi_output(0xfc,0,0)&&midi_tx_stop_pending&&!midi_tx_recovery,"full queue defers Stop without spurious channel12 reset");
  mo_r=mo_w;midi_output_recover();check(mo_w-mo_r==1&&output_queue[mo_r%MQ]==0xfc0f&&!midi_tx_stop_pending,"deferred Stop delivered after drain");
  usb.config=0;midi_output_recover();check(mo_r==mo_w,"disconnect discards orphaned TX queue");
+ check(midi_output(0x90,60,100)==2,"no wired or wireless receiver is not congestion");
+ fmer_ble_ready=true;
+ check(midi_output(0x90,60,100)==1&&ble_packet==0x643c9009&&ble_timestamp==123,"BLE local output works while USB is disconnected");
+ check(ble_output_packets==1,"BLE counts accepted output only");
+ usb.config=1;mo_r=mo_w=0;
+ check(midi_output(0xf8,0,0)==1&&mo_w==1&&output_queue[0]==0xf80f&&ble_packet==0xf80f,"deliberate clock fanout reaches USB and BLE");
+ ble_accept=false;
+ check(midi_output(0x80,60,0)==0&&fmer_ble_abort&&mo_w==2,"wireless full queue reports refusal while preserving wired note-off");
+ updating=1;fmer_ble_abort=false;ble_accept=true;auto sent=ble_output_packets;
+ check(midi_output(0x90,60,100)==2&&ble_output_packets==sent,"updater owns transport; neither output starts new notes");
  std::printf("PASS %u exact MIDI parser/queue checks\n",checks);
 }

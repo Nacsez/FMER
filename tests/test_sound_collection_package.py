@@ -34,6 +34,21 @@ class RenderPackaging(unittest.TestCase):
     def test_complete_set_passes(self):
         validate_rendered(self.root,self.manifest,self.analysis)
 
+    def test_expressions3_requires_all224_not_only_legacy_or_new_subset(self):
+        self.manifest['version']='FMER Expressions 3'
+        with self.assertRaisesRegex(ValueError,'224-instrument'):
+            validate_rendered(self.root,self.manifest,self.analysis)
+        for i in range(192,224):
+            row=deepcopy(self.analysis['results'][0]);row['id']=str(i)
+            for clip in row['clips']:
+                original=self.root/clip['path'];clip['path']=str(i)+'-'+clip['path']
+                (self.root/clip['path']).write_bytes(original.read_bytes())
+            self.analysis['results'].append(row)
+            self.manifest['patches'].append(dict(id=str(i),clips=deepcopy(row['clips']),metrics=deepcopy(row['metrics'])))
+        validate_rendered(self.root,self.manifest,self.analysis)
+        with self.assertRaisesRegex(ValueError,'224-instrument'):
+            validate_rendered(self.root,self.manifest,{'results':self.analysis['results'][-32:]})
+
     def test_stale_or_incomplete_measurements_cannot_pass(self):
         for bad in ({'results':[]},{'results':self.analysis['results'][:-1]}):
             with self.assertRaises(ValueError):validate_rendered(self.root,self.manifest,bad)

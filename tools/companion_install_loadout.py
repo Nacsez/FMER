@@ -1,5 +1,6 @@
 """One guarded install + loadout operation using existing updater/native transports."""
 from pathlib import Path
+from copy import deepcopy
 import os
 import time
 import companion_archive as archive
@@ -42,6 +43,9 @@ def run(api,package,journal,request,directory,progress,checkpoint):
     api.target_location=max(locations,key=len)
     unit_endpoints.filter_location(rows,api.target_location)
     result=dict(firmware_installed=False,loadout_complete=False,profile_title=checked['title'],completed=[])
+    if request is not None:
+        result['loadout_profiles']={k:deepcopy(request.get(k)) for k in ('default','user')}
+        journal.record('install_loadout_profiles',profiles=result['loadout_profiles'],transfer_sha256=checked['plan']['sha256'])
     directory=Path(directory);before=None
     def capture(client,name):
         value=archive.capture(client,progress)
@@ -51,12 +55,14 @@ def run(api,package,journal,request,directory,progress,checkpoint):
     session=flash.find_session(api,None,journal,wait=8,retry_identity_timeout=True)
     try:
         identity=session.verified_identity
-        if identity=='FM-1_735' and package.report['product'] in ('FM-1_733','FM-1_734'):
+        if identity in ('FM-1_735','FM-1_736') and package.report['product'] in ('FM-1_733','FM-1_734'):
             raise ValueError('This instrument has native12 saved data. Export a complete backup and keep firmware735 or newer; an older-firmware storage migration is not yet supported. No firmware was written.')
         if identity in companion_device.BRIDGES:
             progress('Backing up instruments and projects before installation')
             before,path=capture(companion_device.BRIDGES[identity].NativeBridge(session,journal),'before-install')
             result.update(backup_path=path);checkpoint(result)
+            if identity=='FM-1_736' and package.report['product']=='FM-1_735' and before['payload']['midi'][3]==3:
+                raise ValueError('Firmware735 cannot preserve Bluetooth clock settings. Select Internal, USB or TRS clock and save MIDI settings before installing735. No firmware was written.')
         else:
             result['pre_install_backup_unavailable']='Native backup unavailable for '+identity
             checkpoint(result)

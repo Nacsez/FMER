@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * FMER board adapter, using the attributed, pinned Felucca board HAL.
  * No Felucca musical engine, preset store, fonts or startup erase is included.
- * Experimental bench identity 708 is not an upstream release version. */
+ * Local development build736; published artifacts remain separate. */
 #include <stdint.h>
+#include <stddef.h>
 #include <string.h>
+#if !defined(FMER_EXPERIMENTAL_BLE) || !FMER_EXPERIMENTAL_BLE
+#define FMER_MIDI_CLOCK_SOURCE_MAX 2u
+#endif
 #include "dsp_adapter.h"
 #include "control_model.h"
 #include "panel_model.h"
@@ -11,13 +15,20 @@
 #include "led_model.h"
 #include "control_mailbox.h"
 #include "bank_store.h"
+#include "startup_store.h"
+#include "clock_boot.h"
+#include "audio_observation.h"
 #define HALF_FRAMES 128u
 #define HALF_WORDS (2u * HALF_FRAMES)
 #define FELUCCA_OTA 1
 #define FELUCCA_CDC 0
 #define FELUCCA_UAC 1
-#define FELUCCA_ID "FM-1_735"
+#define FELUCCA_ID "FM-1_736"
 #define RING_PUBLISH() __asm__ volatile("csync" ::: "memory")
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+static uint32_t rf_power_probe_values[4],rf_power_probe_ready,rf_power_probe_timeouts,rf_power_probe_failed;
+static uint32_t rf_dc_ready,rf_dc_failed,rf_dc_stage;
+#endif
 #include "fm1_time.h"
 #include "fm1_sys.h"
 #include "fm1_irq.h"
@@ -39,6 +50,36 @@
 #define FMER_TRACE_LOCK() irq_save()
 #define FMER_TRACE_UNLOCK(f) irq_restore(f)
 #include "trace.h"
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+/* Read existing audio counters from radio observations; never instrument or
+ * delay the audio callback. Independent snapshots may straddle an interrupt. */
+static uint32_t fmer_ble_audio_halves(void);
+static uint32_t fmer_ble_audio_last_us(void);
+#define FMER_BLE_AUDIO_HALVES() fmer_ble_audio_halves()
+#define FMER_BLE_AUDIO_LAST_US() fmer_ble_audio_last_us()
+#endif
+#include "ble_radio_board.h"
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+static uint8_t ble_address[6];
+static uint32_t ble_session_seen,ble_input_packets,ble_output_packets,ble_wire_timestamp;
+static uint32_t ble_address_ok;
+extern void *malloc(size_t);
+static void *ble_startup_allocate(uint32_t bytes){return malloc(bytes);}
+static int ble_boot_address(void) {
+    uint32_t i,first=fm1_ble_rng32(),changed=0,h=2166136261u,g=0x9e3779b9u;
+    /* New random static address each boot: no guessed flash reads or claim of
+     * permanent unit identity. Reject a stuck/unavailable hardware RNG. */
+    for(i=0;i<16u;i++){
+        uint32_t r=fm1_ble_rng32();changed|=r^first;
+        h=(h^r)*16777619u;g=(g^(r>>7))*2246822519u;fm1_delay_us(1);
+    }
+    if(!changed)return 0;
+    ble_address[0]=(uint8_t)h;ble_address[1]=(uint8_t)(h>>8);
+    ble_address[2]=(uint8_t)g;ble_address[3]=(uint8_t)(g>>8);
+    ble_address[4]=(uint8_t)(g>>16);ble_address[5]=(uint8_t)((g>>24)|0xc0u);
+    return 1;
+}
+#endif
 
 #define BG 0x0021u       /* CADER #070709, quantized RGB565 */
 #define PANEL 0x1082u    /* #101014 */
@@ -48,6 +89,9 @@
 #define BOOT_MAGIC 0x464D4552u
 /* External linkage is intentional: .noinit contains retained bytes. */
 struct { uint32_t magic, pending, failed; } fmer_boot __attribute__((section(".noinit")));
+/* Retain a failed clock transition through watchdog rescue for read-only
+ * diagnosis. A normal startup replaces this record before any clock writes. */
+static fmer_clock_boot_t clock_boot_state __attribute__((section(".noinit")));
 static volatile struct {
     uint32_t in_audio, halves, max_us, overruns, midi_overflows, rejected;
     uint32_t voices, heap, flash_id, safe_mode, ready, init_failed;
@@ -56,6 +100,11 @@ static volatile struct {
     uint32_t max_voices, max_engine, min_period_us, max_period_us;
     uint32_t last_control_us, max_control_us;
 } diag;
+static volatile fmer_audio_observation_t audio_worst;
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+static uint32_t fmer_ble_audio_halves(void){return diag.halves;}
+static uint32_t fmer_ble_audio_last_us(void){return diag.last_us;}
+#endif
 static int32_t abuf[HALF_WORDS * 2] __attribute__((aligned(16)));
 static int32_t q15[HALF_WORDS];
 static volatile uint32_t gain = 256u, engine, cutoff = 20000u, delay_mix;
@@ -136,6 +185,14 @@ static uint32_t storage_present[4],storage_ready,storage_result,storage_slot,sto
 static uint32_t storage_boot_crc,storage_boot_result,storage_started,storage_capture_token;
 static uint32_t storage_expected,storage_import_token,storage_serial,storage_job,storage_finished_job,storage_saved_revision,storage_requested_generation;
 static volatile uint32_t storage_pause_request,storage_audio_paused;
+static fmer_startup_policy_t startup_policy;
+static uint32_t startup_wait_mask,startup_last_host_ms,startup_quiet_since,startup_quiet_seen,startup_last_check;
+static fmer_midi_settings_t storage_midi_frozen;
+static int startup_pause_safe(void);
+static int startup_capture_ready(void);
+static void startup_service(void);
+static void startup_reply(void);
+static void storage_finish(uint32_t result);
 static void storage_request(uint32_t action,uint32_t slot);
 static void storage_service(void);
 static void storage_boot(void);
@@ -171,6 +228,7 @@ static void native_service(void) {
         if(fmer_native_encode(&native_main_state,storage_wire,sizeof storage_wire)==FMER_NATIVE_OK) {
             storage_expected=native_main_state.source_generation;
             if(storage_action==2u){RING_PUBLISH();storage_busy=4;}
+            else if(storage_action==13u && !startup_capture_ready()){}
             else {RING_PUBLISH();storage_pause_request=1;storage_busy=2;}
         } else {storage_result=12;storage_busy=0;storage_finished_job=storage_job;}
     } else if(kind==2u) {
@@ -187,7 +245,7 @@ static void trace_event(uint32_t kind,uint32_t id,int32_t value,uint32_t aux)
 static void generated_note(uint32_t frame_low,uint8_t status,uint8_t note,uint8_t velocity,uint8_t source)
 { trace_event(FMER_TRACE_GENERATED,(uint32_t)note|((uint32_t)source<<8),
     (status&0xF0u)==0x90u?velocity:0,frame_low); }
-static int midi_output(uint8_t status,uint8_t a,uint8_t b)
+static int midi_output_usb(uint8_t status,uint8_t a,uint8_t b)
 {
     uint32_t used=mo_w-mo_r,channel=status&15u,termination=status==0xFCu || (status&0xF0u)==0x80u || ((status&0xF0u)==0xB0u && (a==64u || a==120u || a==123u));
     if(!usb.config || updating)return 2; /* No receiver; neither sent nor congested. */
@@ -200,6 +258,21 @@ static int midi_output(uint8_t status,uint8_t a,uint8_t b)
     }
     midi_out_event((status==0xF2u?3u:status>=0xF8u?15u:status>>4)|((uint32_t)status<<8)|((uint32_t)a<<16)|((uint32_t)b<<24));
     return 1;
+}
+static int midi_output(uint8_t status,uint8_t a,uint8_t b)
+{
+    int result=midi_output_usb(status,a,b);
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+    /* Existing route selection already admits only local/generated events.
+     * BLE and USB share that deliberate route; input traffic is never echoed. */
+    if(!updating && fmer_ble_ready && !fmer_ble_abort){
+        uint32_t packet=(status==0xf2u?3u:status>=0xf8u?15u:status>>4)|
+            ((uint32_t)status<<8)|((uint32_t)a<<16)|((uint32_t)b<<24);
+        if(fmer_ble_send(packet,fm1_ms)){ble_output_packets++;if(result==2)result=1;}
+        else result=0;
+    }
+#endif
+    return result;
 }
 static void midi_output_recover(void)
 {
@@ -217,6 +290,13 @@ static void midi_settings_publish(void)
 {
     uint32_t f;
     if(storage_busy || panel_state.midi_revision==midi_panel_seen)return;
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+    if(panel_state.midi.value[FMER_MIDI_CLOCK_SOURCE]==3u && (!fmer_ble_initialized||fmer_ble_failed)){
+        panel_state.midi.value[FMER_MIDI_CLOCK_SOURCE]=midi_requested.value[FMER_MIDI_CLOCK_SOURCE];
+        if(panel_state.midi.value[FMER_MIDI_CLOCK_SOURCE]==3u)panel_state.midi.value[FMER_MIDI_CLOCK_SOURCE]=0u;
+        diag.rejected++;
+    }
+#endif
     f=irq_save();midi_requested=panel_state.midi;midi_panel_seen=panel_state.midi_revision;
     midi_generation++;RING_PUBLISH();midi_pending=1;irq_restore(f);
 }
@@ -401,7 +481,7 @@ static void screen(void)
     char patch_name[11];
     uint32_t start=fm1_ticks(),elapsed,f;
     memset(&state,0,sizeof state);
-    state.build=735; state.engine=engine; state.algorithm=algorithm; state.va_wave=va_wave;
+    state.build=736; state.engine=engine; state.algorithm=algorithm; state.va_wave=va_wave;
     state.battery_raw=battery_raw;state.battery_valid=battery_valid && fm1_ms-battery_success_ms<5000u;state.battery_percent=battery_percent;
     state.gain=gain; state.octave=octave; state.voices=diag.voices; state.voice_limit=diag.voice_limit;
     state.render_us=diag.max_us; state.overruns=diag.overruns; state.shed=diag.sheds;
@@ -423,6 +503,7 @@ static void screen(void)
     irq_restore(f);
     state.patch_name=patch_name;state.candidate_name=fmer_dsp_factory_name(panel_state.preset_candidate);
     state.save_state=native_save_state;state.saved_generation=native_saved_generation;
+    state.startup_status=startup_policy.failed?4u:startup_policy.dirty?(startup_wait_mask?3u:2u):(startup_policy.have_crc?1u:0u);
     state.storage_ready=storage_ready;state.storage_result=storage_result;state.storage_slot=storage_slot;
     state.storage_action=storage_action;state.storage_valid_slots=storage_count;state.store_busy=storage_busy!=0;
     {uint32_t project=panel_state.family==FMER_PANEL_SAVE && panel_state.save_scope;
@@ -483,7 +564,7 @@ static void keyboard(uint32_t *note_ons)
 }
 void fm1_alnk0_irq(void)
 {
-    uint32_t t, half, i, consumed=0, note_ons=0, observed, render_start, dsp_done, period, f, late;
+    uint32_t t, half, i, consumed=0, note_ons=0, observed, render_start, dsp_done, period, f, late,end,work_flags;
     static uint32_t previous_start, severe_streak;
     uint8_t pending;
     diag.in_audio=1; t=fm1_ticks(); pending=fm1_audio_pending(); fm1_audio_ack_aux(pending);
@@ -502,11 +583,11 @@ void fm1_alnk0_irq(void)
             storage_pause_request=0;
             if(native_import_ready || patch_ready || parameter_ready || audition_pending || transport_read!=transport_write ||
                controls_generation!=diag.controls_applied || midi_pending || mi_r!=mi_w ||
-               fmer_dsp_state_generation()!=storage_expected) storage_audio_paused=2;
+               fmer_dsp_state_generation()!=storage_expected || (storage_action==13u && !startup_pause_safe())) storage_audio_paused=2;
             else {
                 fmer_dsp_panic();keys_previous=fm1_in.notes;storage_saved_revision=fmer_dsp_state_generation();
                 memset(q15,0,sizeof q15);memset(abuf,0,sizeof abuf);
-                fm1_audio_stop();previous_start=0;RING_PUBLISH();storage_audio_paused=1;
+                uac_pause();fm1_audio_stop();previous_start=0;RING_PUBLISH();storage_audio_paused=1;
                 diag.in_audio=0;return;
             }
         }
@@ -517,19 +598,24 @@ void fm1_alnk0_irq(void)
             } else {
                 /* Stop DMA before touching its buffers. No panic or full DSP
                  * adoption here: main rechecks all queues before claiming it. */
-                fm1_audio_stop();native_quiet_started=fm1_ticks();
+                uac_pause();fm1_audio_stop();native_quiet_started=fm1_ticks();
                 memset(q15,0,sizeof q15);memset(abuf,0,sizeof abuf);
                 previous_start=0;RING_PUBLISH();native_import_ready=2;
                 diag.in_audio=0;return;
             }
         }
         diag.last_event_us=diag.last_dsp_us=0;
+        render_start=dsp_done=t;work_flags=FMER_AUDIO_OBS_USB_TAP;
         uac_render_start();
         if(diag.ready && panic_request) {
             fmer_dsp_panic(); panic_request=0; keys_previous=fm1_in.notes;
             mi_r=mi_w; transport_read=transport_write;
         }
         if (diag.ready && !diag.safe_mode && !updating) {
+            work_flags|=FMER_AUDIO_OBS_DSP;
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+            if(fmer_ble_poll_session(&ble_session_seen))fmer_dsp_input_disconnected(6);
+#endif
             if(midi_usb_previous && !usb.config)fmer_dsp_midi_disconnected();
             if(!midi_usb_previous && usb.config && midi_requested.value[FMER_MIDI_ROUTE])midi_tx_recovery|=1u<<midi_requested.value[FMER_MIDI_TX_CHANNEL];
             midi_usb_previous=usb.config;
@@ -540,6 +626,7 @@ void fm1_alnk0_irq(void)
             }
             observed=controls_generation;
             if(observed!=controls_seen) {
+                work_flags|=FMER_AUDIO_OBS_CONTROLS;
                 if(!fmer_control_adopt(&controls,control_dirty,fmer_dsp_get_controls,fmer_dsp_apply_controls))
                     diag.rejected++;
                 else {
@@ -571,6 +658,18 @@ void fm1_alnk0_irq(void)
                     trace_event(FMER_TRACE_NOTE,(p>>16)&127u,((p>>8)&0xF0u)==0x90u?(int32_t)((p>>24)&127u):0,source|(((p>>8)&15u)<<8));
                 fmer_dsp_midi((uint8_t)(p>>8),(uint8_t)((p>>16)&127u),(uint8_t)((p>>24)&127u),source);
             }
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+            {uint32_t budget=8u;struct fmer_ble_event event;
+             while(budget-- && fmer_ble_peek(&event)){
+                uint32_t p=event.packet,is_on=((p>>8)&0xf0u)==0x90u&&((p>>24)&127u);
+                if(is_on&&note_ons>=2u)break;
+                if(!fmer_ble_receive(&event))break;
+                note_ons+=is_on?1u:0u;ble_input_packets++;ble_wire_timestamp=event.timestamp_ms;
+                if(((p>>8)&0xf0u)==0x80u||((p>>8)&0xf0u)==0x90u)
+                    trace_event(FMER_TRACE_NOTE,(p>>16)&127u,((p>>8)&0xf0u)==0x90u?(int32_t)((p>>24)&127u):0,6u|(((p>>8)&15u)<<8));
+                fmer_dsp_midi((uint8_t)(p>>8),(uint8_t)((p>>16)&127u),(uint8_t)((p>>24)&127u),6);
+             }}
+#endif
             keyboard(&note_ons);
             render_start=fm1_ticks();
             diag.last_event_us=(render_start-t)/FM1_TICKS_PER_US;
@@ -585,15 +684,20 @@ void fm1_alnk0_irq(void)
             fmer_dsp_midi_metrics(&midi_metrics_snapshot);
             fmer_dsp_performance(&performance_state);
             fmer_dsp_get_activity(&activity_pending);
-            if(fmer_dsp_pattern_revision()!=pattern_pending.revision)
+            if(fmer_dsp_pattern_revision()!=pattern_pending.revision) {
+                work_flags|=FMER_AUDIO_OBS_PATTERN;
                 fmer_dsp_get_pattern(&pattern_pending);
+            }
             native_live_generation=fmer_dsp_state_generation();native_preset_id=fmer_dsp_preset_id();
             native_sound_dirty=fmer_dsp_sound_dirty();fmer_dsp_patch_name(native_patch_name);
             if(native_capture_request!=native_capture_done) {
+                work_flags|=FMER_AUDIO_OBS_NATIVE;
                 fmer_dsp_get_native(&native_capture_pending);RING_PUBLISH();native_capture_done=native_capture_request;
             }
         }
-        scope_capture();
+        i=scope_generation;scope_capture();
+        if(scope_generation!=i)work_flags|=FMER_AUDIO_OBS_SCOPE;
+        if(uac.alt&&uac.go)work_flags|=FMER_AUDIO_OBS_USB_ACTIVE;
         uac_tap(q15,HALF_FRAMES);
         /* Never publish a late block into the half DMA is already consuming.
          * Reserve ~300us of the 128/44100-s period for bounded publication;
@@ -603,9 +707,13 @@ void fm1_alnk0_irq(void)
         late=(fm1_audio_free_half()!=half || fm1_ticks()-t>2600u*FM1_TICKS_PER_US);
         if(!late) for (i=0;i<HALF_WORDS;i++) abuf[half*HALF_WORDS+i]=q15[i]*256;
         irq_restore(f); diag.halves++;
-        observed=(fm1_ticks()-t)/FM1_TICKS_PER_US;
+        end=fm1_ticks();observed=(end-t)/FM1_TICKS_PER_US;
         diag.last_us=observed;
-        if (observed>diag.max_us) { diag.max_us=observed; diag.max_voices=diag.voices; diag.max_engine=engine; }
+        if (observed>diag.max_us) {
+            diag.max_us=observed; diag.max_voices=diag.voices; diag.max_engine=engine;
+            fmer_audio_observation_record(&audio_worst,t,render_start,dsp_done,end,diag.halves,
+                work_flags|(diag.voices<<8)|(engine<<16),controls_generation,diag.controls_applied);
+        }
         /* An overloaded chord reduces the voice budget deterministically on
          * the next half. Keep playing; only persistent single-voice overload
          * enters protective pause, preserving USB/update service. */
@@ -721,11 +829,11 @@ static void usb_link_status_reply(void) {
 static void usb_audio_status_reply(void) {
     /* Snapshot only: no USB register access or work in the audio callback. */
     uint8_t response[320];uint32_t i,f=irq_save();
-    uint32_t values[]={1,fm1_ms,usb.config,uac.alt,uac.go,uac.flowing,uac.feed,ua_w-ua_r,
+    uint32_t values[]={2,fm1_ms,usb.config,uac.alt,uac.go,uac.flowing,uac.feed,ua_w-ua_r,
         uac.starts,uac.pkts,uac.frames,uac.underruns,uac.overruns,uac.missed,uac.stalls,
-        uac.adj_up,uac.adj_down,uac.fill_lo,uac.fill_hi,usb.resets};
+        uac.adj_up,uac.adj_down,uac.fill_lo,uac.fill_hi,usb.resets,uac.pauses,uac.pause_packets};
     irq_restore(f);char *p=reply_begin(response,31);
-    for(i=0;i<20u;i++){if(i)*p++=' ';p=decimal(p,values[i]);}reply_end(response,p);
+    for(i=0;i<22u;i++){if(i)*p++=' ';p=decimal(p,values[i]);}reply_end(response,p);
 }
 static void battery_history_reply(uint32_t offset){
     uint8_t response[192];uint32_t i,count=fmer_battery_history_count(&battery_history),n=offset<count?count-offset:0;
@@ -749,6 +857,117 @@ static void battery_status_reply(void) {
 static void native_result_reply(uint32_t op,uint32_t token,uint32_t result) {
     uint8_t response[64];char *p=reply_begin(response,op);
     p=decimal(p,token);*p++=' ';p=decimal(p,result);reply_end(response,p);
+}
+static void bluetooth_status_reply(uint32_t selection) {
+    uint8_t response[512];uint32_t values[42],i,n=42u;
+    char *p=reply_begin(response,34);memset(values,0,sizeof values);values[0]=1;
+    if(selection==12u){
+        uint32_t f=irq_save();n=10u;values[1]=diag.max_us?1u:0u;
+        values[2]=audio_worst.total;values[3]=audio_worst.event;values[4]=audio_worst.dsp;values[5]=audio_worst.post;
+        values[6]=audio_worst.half;values[7]=audio_worst.flags;values[8]=audio_worst.requested;values[9]=audio_worst.applied;
+        irq_restore(f);
+    }else if(selection==11u){
+        n=16u;
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+        fmer_ble_rx_observation_status(values);
+#endif
+    }else if(selection==10u){
+        values[0]=6;values[13]=values[15]=65535u;
+        values[29]=values[32]=0xffffffffu;n=42u;
+        for(i=33u;i<n;i++)values[i]=0xffffffffu;
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+        fmer_ble_establishment_status(values);
+#endif
+    }else if(selection==9u){
+        const fmer_panel_ble_t *b=&panel_state.bluetooth;
+        values[0]=3;values[1]=b->available;values[2]=b->state;values[3]=b->error;
+        values[4]=b->mode;values[5]=b->active_mode;values[6]=b->row;values[7]=b->count;
+        values[8]=b->peer_valid;values[9]=b->select_pending;values[10]=b->own_suffix;
+        values[11]=b->peer_random;for(i=0;i<6u;i++)values[12u+i]=b->peer_address[i];
+        values[18]=b->request;n=19u;
+    }else{
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+    if(!selection){
+        fmer_ble_status(values);
+        for(i=0;i<6u;i++)values[32+i]=ble_address[i];
+        values[38]=ble_address_ok;values[39]=ble_input_packets;
+        values[40]=ble_output_packets;values[41]=ble_wire_timestamp;
+    }else{
+        uint8_t address[6]={0},random=0;char name[17]={0};uint32_t valid;
+        valid=fmer_ble_get_peer(selection-1u,address,&random,name);
+        values[0]=2;values[1]=selection-1u;values[2]=valid;values[3]=random;
+        for(i=0;i<6u;i++)values[4+i]=address[i];
+        for(i=0;i<17u;i++)values[10+i]=(uint8_t)name[i];n=27u;
+    }
+#else
+    (void)selection;
+#endif
+    }
+    for(i=0;i<n;i++){if(i)*p++=' ';p=decimal(p,values[i]);}reply_end(response,p);
+}
+/* Read-only retained fault evidence, including during working-app rescue.
+ * Never clear the record: a subsequent normal build can diagnose an earlier
+ * experimental boot without repeating that failing hardware operation. */
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+static void rf_frame_status_reply(uint32_t page) {
+    uint8_t response[256];uint32_t i;char *p=reply_begin(response,38);
+    p=decimal(p,2u);*p++=' ';p=decimal(p,page);
+    for(i=0;i<16u;i++){*p++=' ';p=decimal(p,fm1_ble_bc.frame_probe[page*16u+i]);}reply_end(response,p);
+}
+static void rf_stack_status_reply(void) {
+    uint8_t response[256];uint32_t i;char *p=reply_begin(response,39);
+    p=decimal(p,2u);
+    for(i=0;i<16u;i++){*p++=' ';p=decimal(p,fm1_ble_bc.stack_probe[i]);}
+    for(i=0;i<4u;i++){*p++=' ';p=decimal(p,fm1_ble_bc.dc_probe[i]);}reply_end(response,p);
+}
+static void rf_probe_status_reply(void) {
+    uint8_t response[256];uint32_t i;char *p=reply_begin(response,37);
+    for(i=0;i<12u;i++){if(i)*p++=' ';p=decimal(p,fm1_ble_bc.probe[i]);}reply_end(response,p);
+}
+#endif
+static void crash_status_reply(void) {
+    uint8_t response[320];uint32_t values[24],i,f=irq_save();char *p;
+    values[0]=1;values[1]=fm1_crash.magic==FM1_CRASH_MAGIC;
+    memcpy(values+2,&fm1_crash,sizeof fm1_crash);
+    values[18]=fm1_boot.p3_rst;values[19]=fm1_boot.rst_src;values[20]=fm1_boot.wdt_con;
+    values[21]=fmer_boot.magic;values[22]=fmer_boot.pending;values[23]=fmer_boot.failed;
+    irq_restore(f);p=reply_begin(response,36);
+    for(i=0;i<24u;i++){if(i)*p++=' ';p=decimal(p,values[i]);}reply_end(response,p);
+}
+static void clock_boot_status_reply(void) {
+    uint8_t response[416];uint32_t i;
+    const uint32_t *words=(const uint32_t *)&clock_boot_state;
+    char *p=reply_begin(response,41);
+    /* Startup owns these retained scalars; no live MMIO reads or mutation. */
+    for(i=0;i<sizeof clock_boot_state/sizeof(uint32_t);i++){
+        if(i)*p++=' ';p=decimal(p,words[i]);
+    }
+    reply_end(response,p);
+}
+#include "ble_connect_guard.h"
+static void bluetooth_panel_external(void);
+static void bluetooth_action(uint32_t action,uint32_t value,const uint8_t *peer_guard) {
+    uint32_t result=FMER_NATIVE_ARGUMENT;
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+    if(diag.ready&&!diag.safe_mode&&!storage_busy&&!native_import_ready&&!updating){
+        uint8_t address[6],random;char name[17];int accepted=0;
+        if(action==0u && !value)accepted=fmer_ble_set_enabled(0);
+        else if(action==1u && !value)accepted=fmer_ble_set_enabled(1);
+        else if(action==2u && value<=1u)accepted=fmer_ble_set_scan(value);
+        else if(action==3u && value<BLE_SCAN_N){
+            if(!peer_guard){native_result_reply(35,action,FMER_NATIVE_ARGUMENT);return;}
+            if(!fmer_ble_get_peer(value,address,&random,name)||!fmer_ble_peer_matches(address,random,peer_guard)){
+                native_result_reply(35,action,FMER_NATIVE_STALE);return;
+            }
+            accepted=fmer_ble_connect_peer(address,random);
+        }
+        if(accepted)bluetooth_panel_external();
+        result=accepted?FMER_NATIVE_OK:FMER_NATIVE_BUSY;
+    }else result=FMER_NATIVE_BUSY;
+#else
+    (void)value;(void)peer_guard;
+#endif
+    native_result_reply(35,action,result);
 }
 static void native_status_reply(void) {
     uint8_t response[192];uint32_t i,f=irq_save();char *p;
@@ -841,6 +1060,9 @@ static void lights_reply(void) {
 static void companion_service(const uint8_t *p,uint32_t n)
 {
     uint32_t i,sum=0;
+    /* Keep automatic journal writes out of an inspected/backup transaction.
+     * Read-only opcode40 is itself a poll, so it also holds autosave for10s. */
+    startup_last_host_ms=fm1_ms;
     if(n==161u && p[0]==0x43u && p[1]<16u && p[2]==0 && p[3]==1 && p[4]==27u) {
         for(i=5;i<161;i++) sum+=p[i];
         if(!(sum&127u) && !patch_ready) { memcpy(patch_pending,p+5,155); RING_PUBLISH(); patch_ready=1; }
@@ -871,6 +1093,7 @@ static void companion_service(const uint8_t *p,uint32_t n)
         /* Reset profiling peaks only; lifetime failures are never erased. */
         uint8_t response[]={0xF0,0x7D,'F','M','E','R',4,0xF7}; uint32_t f=irq_save();
         diag.max_us=diag.max_event_us=diag.max_dsp_us=diag.max_lcd_us=0;
+        memset((void*)&audio_worst,0,sizeof audio_worst);
         diag.min_period_us=diag.max_period_us=0;
         diag.max_control_us=0;fm1_in_stat.gap_max=fm1_in_stat.cost_max=0;
         irq_restore(f); ota_frame_done(); ota_wire_send(response,sizeof response);
@@ -977,6 +1200,26 @@ static void companion_service(const uint8_t *p,uint32_t n)
         usb_audio_status_reply();
     } else if(n==6u && p[0]==0x7D && !memcmp(p+1,"FMER",4) && p[5]==33u) {
         usb_link_status_reply();
+    } else if((n==6u || (n==7u&&p[6]<=12u)) && p[0]==0x7D && !memcmp(p+1,"FMER",4) && p[5]==34u) {
+        bluetooth_status_reply(n==6u?0u:p[6]);
+    } else if(n==6u && p[0]==0x7D && !memcmp(p+1,"FMER",4) && p[5]==36u) {
+        crash_status_reply();
+    } else if(n==6u && p[0]==0x7D && !memcmp(p+1,"FMER",4) && p[5]==40u) {
+        startup_reply();
+    } else if(n==6u && p[0]==0x7D && !memcmp(p+1,"FMER",4) && p[5]==41u) {
+        clock_boot_status_reply();
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+    } else if(n==6u && p[0]==0x7D && !memcmp(p+1,"FMER",4) && p[5]==39u) {
+        rf_stack_status_reply();
+    } else if(n==7u && p[0]==0x7D && !memcmp(p+1,"FMER",4) && p[5]==38u && p[6]<4u) {
+        rf_frame_status_reply(p[6]);
+    } else if(n==6u && p[0]==0x7D && !memcmp(p+1,"FMER",4) && p[5]==37u) {
+        rf_probe_status_reply();
+#endif
+    } else if(n==8u && p[0]==0x7D && !memcmp(p+1,"FMER",4) && p[5]==35u && p[6]<=3u) {
+        bluetooth_action(p[6],p[7],0);
+    } else if(n==21u && p[0]==0x7D && !memcmp(p+1,"FMER",4) && p[5]==35u && p[6]==3u) {
+        bluetooth_action(p[6],p[7],p+8);
     } else if(n==6u && p[0]==0x7D && !memcmp(p+1,"FMER",4) && p[5]==28u) {
         battery_status_reply();
     } else if(n==7u && p[0]==0x7D && !memcmp(p+1,"FMER",4) && p[5]==32u && p[6]<128u) {
@@ -1063,9 +1306,89 @@ static void panel(void)
     if(nav!=panel_state.navigation_revision)trace_event(FMER_TRACE_PAGE,panel_state.family,(int32_t)fmer_panel_page(&panel_state,&controls),panel_state.operator_number);
 }
 
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+/* Isolated supply experiment; not enabled in production. Adapted from pinned
+ * felucca-bsp305c372 fm1_vdc14_raise/fm1_sysvdd_raise (GPL-3.0-only).
+ * Original raw byte and final readback retained separately from RF snapshots.
+ * This ramp makes no DC-DC/PLL changes; the separate bounded DC routine follows. */
+static uint32_t rf_power_raise(uint32_t address,uint32_t mask) {
+    uint32_t errors=fm1_p33_timeouts,raw=fm1_p33_read(address),level=raw&mask,steps=0,expected;
+    if(fm1_p33_timeouts!=errors){rf_power_probe_failed=1;return raw;}
+    while(level<mask && steps++<mask) {
+        expected=(raw&~mask)|(level+1u);
+        fm1_p33_write(address,(uint8_t)expected);
+        fm1_delay_us(100);raw=fm1_p33_read(address);
+        if(fm1_p33_timeouts!=errors || raw!=expected){rf_power_probe_failed=1;break;} /* sticky: even jump-to-target fails */
+        level=raw&mask;
+    }
+    return raw;
+}
+/* Narrow DC-DC experiment: P33 fields verified in licensed V15 startup.
+ * Unlike stock, keep the LDO on until BOTH tuning bytes have verified, so a
+ * failed tune never intentionally commands LDO-off. No other power domain changes. */
+static uint32_t rf_dc_read(void) {
+    uint32_t c=fm1_p33_read(0u),b=fm1_p33_read(7u),t=fm1_p33_read(8u);
+    return c|(b<<8)|(t<<16);
+}
+static int rf_dc_write(uint32_t address,uint32_t value,uint32_t wait,uint32_t errors,uint32_t stage) {
+    uint32_t raw;rf_dc_stage=stage;
+    fm1_p33_write(address,(uint8_t)value);
+    if(wait)fm1_delay_us(wait);
+    raw=fm1_p33_read(address);
+    if(fm1_p33_timeouts!=errors || raw!=value){rf_dc_failed=1;return 0;}
+    return 1;
+}
+static void rf_dc_prepare(void) {
+    uint32_t errors=fm1_p33_timeouts,initial,con,final;
+    rf_dc_ready=rf_dc_failed=rf_dc_stage=0;fm1_ble_bc.dc_probe[2]=0;
+    initial=rf_dc_read();fm1_ble_bc.dc_probe[0]=initial;con=initial&255u;
+    if(fm1_p33_timeouts!=errors){rf_dc_failed=1;goto done;}
+    /* At most five writes. Preserve every other offset00 bit. */
+    con|=4u;if(!rf_dc_write(0u,con,1000u,errors,1u))goto done;
+    con|=8u;if(!rf_dc_write(0u,con,1000u,errors,2u))goto done;
+    if(!rf_dc_write(7u,0xa5u,0u,errors,3u))goto done;
+    if(!rf_dc_write(8u,0x96u,0u,errors,4u))goto done;
+    /* No intentional LDO-off after an earlier failure; readbacks are checked. */
+    con&=~4u;if(!rf_dc_write(0u,con,1000u,errors,5u))goto done;
+    rf_dc_stage=6u;
+done:
+    final=rf_dc_read();fm1_ble_bc.dc_probe[1]=final;
+    if(fm1_p33_timeouts!=errors || (rf_dc_stage==6u && final!=(((initial|8u)&~4u&255u)|0x96a500u)))rf_dc_failed=1;
+    rf_dc_ready=!rf_dc_failed && rf_dc_stage==6u && final==(((initial|8u)&~4u&255u)|0x96a500u);
+    fm1_ble_bc.dc_probe[3]=fm1_p33_timeouts-errors;
+    __asm__ volatile("csync" ::: "memory");
+    fm1_ble_bc.dc_probe[2]=0xdc050000u|rf_dc_stage|(rf_dc_failed<<8)|(rf_dc_ready<<9);
+}
+
+static void rf_power_prepare(void) {
+    uint32_t errors=fm1_p33_timeouts,i;rf_power_probe_failed=0;
+    rf_power_probe_values[0]=fm1_p33_read(6u);rf_power_probe_values[1]=fm1_p33_read(9u);
+    rf_power_probe_values[2]=rf_power_probe_values[0];rf_power_probe_values[3]=rf_power_probe_values[1];
+    if(fm1_p33_timeouts==errors)rf_power_probe_values[2]=rf_power_raise(6u,7u);
+    /* SYSVDD is regulated from VDC14: never continue after failed readback. */
+    if(!rf_power_probe_failed && fm1_p33_timeouts==errors && (rf_power_probe_values[2]&7u)==7u)
+        rf_power_probe_values[3]=rf_power_raise(9u,15u);
+    rf_power_probe_timeouts=fm1_p33_timeouts-errors;
+    rf_power_probe_ready=!rf_power_probe_failed && !rf_power_probe_timeouts && (rf_power_probe_values[2]&7u)==7u && (rf_power_probe_values[3]&15u)==15u;
+    /* Even a refused RF startup must expose its power-readback evidence. */
+    fm1_ble_bc.frame_probe[0]=0;fm1_ble_bc.frame_probe[1]=0x736f0006u;
+    fm1_ble_bc.frame_probe[34]=rf_power_probe_ready|(rf_power_probe_failed<<1);fm1_ble_bc.frame_probe[57]=rf_power_probe_timeouts;
+    for(i=0;i<4u;i++)fm1_ble_bc.frame_probe[60u+i]=rf_power_probe_values[i];
+}
+
+#endif
+#include "ble_pairing_control.h"
 static void main_loop(uint32_t rescue)
 {
     uint32_t f,t=0,hold=0; int32_t knob=256*16;
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+    if(!rescue){
+        int (*volatile prepare_clock)(fmer_clock_boot_t *,volatile uint32_t *)=fmer_clock_boot_prepare;
+        fm1_ble_bc.dc_probe[2]=0;rf_power_prepare();if(rf_power_probe_ready)rf_dc_prepare();
+        if(rf_power_probe_ready && rf_dc_ready)prepare_clock(&clock_boot_state,&fmer_boot.failed);
+        else memset(&clock_boot_state,0,sizeof clock_boot_state);
+    }
+#endif
     lcd_init(); screen_ready=1; fmer_ui_reset(); fmer_ui_show_splash();
     fm1_input_init(); fm1_adc_init();
     /* Repeated early DSP faults leave a small MIDI/OTA rescue application alive
@@ -1086,7 +1409,21 @@ static void main_loop(uint32_t rescue)
         native_live_generation=fmer_dsp_state_generation();native_preset_id=fmer_dsp_preset_id();
         native_sound_dirty=fmer_dsp_sound_dirty();fmer_dsp_patch_name(native_patch_name);
     }
-    controls_tick=fm1_ticks();fmer_trace_push_locked(&trace,fm1_ms,FMER_TRACE_BOOT,730,0,0);
+    controls_tick=fm1_ticks();fmer_trace_push_locked(&trace,fm1_ms,FMER_TRACE_BOOT,736,0,0);
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+    if(!rescue&&diag.ready){
+        ble_address_ok=(uint32_t)ble_boot_address();
+        if(ble_address_ok && rf_power_probe_ready && rf_dc_ready)fmer_ble_prepare(ble_address,ble_startup_allocate);
+        else fmer_ble_failed=1; /* bounded MIDI/OTA remains available; no RF initialization */
+        /* An unavailable radio must not make a saved clock profile wait for a
+         * source this boot cannot receive. This correction is RAM-only. */
+        if((!fmer_ble_initialized||fmer_ble_failed)&&midi_requested.value[FMER_MIDI_CLOCK_SOURCE]==3u){
+            midi_requested.value[FMER_MIDI_CLOCK_SOURCE]=0;panel_state.midi=midi_requested;
+            fmer_dsp_set_midi_settings(&midi_requested);
+        }
+        diag.heap=fmer_heap_used();
+    }
+#endif
     usb_start(); uart_midi_init(); fm1_timer5_start(isr_timer5,4);
     fm1_audio_init(abuf,HALF_WORDS,isr_alnk0,3); fm1_guard_lock_top();
     /* Runtime scan gaps exclude DSP/USB/audio construction before IRQ enable. */
@@ -1095,10 +1432,16 @@ static void main_loop(uint32_t rescue)
      * with interrupts disabled after the audio/input clocks are running. */
     for(;;) {
         fm1_wdt_feed(); native_import_service(); if(!link_host)usb_retry(fm1_ms);
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+        fmer_ble_service(fm1_ms);
+#endif
         if(fm1_ms>30000u) { fmer_boot.pending=0; fmer_boot.failed=0; }
         fmer_frame_dispatch();
         if(usb.ota_req && !storage_busy && !native_import_ready) {
-            usb.ota_req=0; updating=1; fm1_audio_stop(); memset(abuf,0,sizeof abuf);
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+            fmer_ble_set_enabled(0);
+#endif
+            usb.ota_req=0; updating=1; uac_pause();fm1_audio_stop(); memset(abuf,0,sizeof abuf);
             led_generation=0;lights(); /* Stop stale note/RUN indicators during update. */
             if(diag.flash_id==0x856014u) ota_session(); else ota_show(9,-8);
             updating=0; panic_request=1;
@@ -1108,9 +1451,19 @@ static void main_loop(uint32_t rescue)
         /* Keep the known ROM path available in addition to MIDI OTA. */
         if((fm1_in.buttons&3u)!=3u) hold=fm1_ms;
         if(usb.uboot_req || fm1_ms-hold>5000u) {
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+            fmer_ble_set_enabled(0);
+#endif
             fm1_audio_stop(); fmer_boot.pending=0; usb_detach(); fm1_delay_ms(30); fm1_enter_uboot();
         }
-        native_import_service();panel();usb_link_apply();midi_settings_publish();native_service();storage_service();
+        native_import_service();panel();bluetooth_panel_service();usb_link_apply();midi_settings_publish();native_service();
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+        /* Flash programming suspends XIP. Close the experimental radio before
+         * the existing quiet storage handoff; never leave RF IRQs runnable
+         * across flash-busy time. Wired transfer/save guards are unchanged. */
+        if(storage_audio_paused==1u)bluetooth_panel_storage_pause();
+#endif
+        storage_service();startup_service();
         native_import_service();lights();
         if(fm1_ms-battery_sample_ms>=1000u){int32_t sample=fm1_adc_read(FM1_ADC_BATT);battery_sample_ms=fm1_ms;
             if(sample>=0){battery_last_raw=(uint32_t)sample;battery_q8=battery_valid?(battery_q8*7u+(uint32_t)sample*256u)/8u:(uint32_t)sample*256u;

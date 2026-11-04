@@ -11,6 +11,12 @@
 struct Msg {uint8_t s,a,b;};
 static std::vector<Msg> messages;
 static unsigned checks;
+static fmer_native_state_t baseline;
+struct Attack {uint32_t frame;uint8_t note,source;};
+static std::vector<Attack> attacks;
+static void tap(uint32_t frame,uint8_t status,uint8_t note,uint8_t velocity,uint8_t source){
+ if((status&0xf0)==0x90 && velocity)attacks.push_back({frame,note,source});
+}
 static void check(bool v,const char* why){++checks;if(!v){std::fprintf(stderr,"FAIL %u: %s\n",checks,why);std::exit(1);}}
 static int output(uint8_t s,uint8_t a,uint8_t b){messages.push_back({s,a,b});return 1;}
 static size_t count(uint8_t status){return std::count_if(messages.begin(),messages.end(),[=](Msg m){return m.s==status;});}
@@ -73,4 +79,128 @@ static void wheel(){
   check(!wet.stats().rejected_events,"modwheel accepted");
  }
 }
-int main(){check(fmer_dsp_init(),"DSP init");fmer_dsp_set_midi_output(output);routing();clocking();wheel();std::printf("PASS %u MIDI integration checks\n",checks);}
+static void clock_fixture(unsigned mode,unsigned source) {
+ fmer_dsp_panic();auto p=baseline;
+ p.controls.value[FMER_SEQ_MODE]=mode==2;p.controls.value[FMER_GLIDE_MODE]=mode==1;
+ p.controls.value[FMER_VOICE_BUDGET]=mode==2?4:mode==1?1:6;
+ p.controls.value[FMER_ARP_ENABLE]=0;p.controls.value[FMER_MIDI_CHANNEL]=0;
+ p.controls.value[FMER_ARP_ORDER]=0;p.controls.value[FMER_ARP_RATE]=16;
+ p.controls.value[FMER_ARP_OCTAVES]=1;p.controls.value[FMER_ARP_LATCH]=0;
+ p.controls.value[FMER_ARP_SWING]=50;p.controls.value[FMER_ARP_TRIPLET]=0;
+ p.controls.value[FMER_DELAY_SYNC]=1;p.controls.value[FMER_TEMPO]=120;
+ p.controls.value[FMER_SEQ_PATTERN]=0;p.controls.value[FMER_SEQ_STEP]=0;
+ p.controls.value[FMER_SEQ_LENGTH]=16;p.controls.value[FMER_SEQ_PITCH]=48;
+ p.controls.value[FMER_SEQ_VELOCITY]=100;p.controls.value[FMER_SEQ_GATE]=75;
+ p.controls.value[FMER_SEQ_TRACK]=0;p.controls.value[FMER_TRACK_SOUND]=64;
+ p.controls.value[FMER_TRACK_LEVEL]=100;p.controls.value[FMER_TRACK_MUTE]=0;
+ p.controls.value[FMER_SEQ_CHAIN]=0;p.controls.value[FMER_SEQ_CHAIN_MASK]=1;
+ p.song={};
+ for(unsigned bank=0;bank<16;++bank) {
+  auto* pitches=bank?p.patterns[bank-1].pitch:p.pitch;
+  auto* velocities=bank?p.patterns[bank-1].velocity:p.velocity;
+  auto* gates=bank?p.patterns[bank-1].gate:p.gate;
+  if(bank)p.patterns[bank-1].length=16;else p.length=16;
+  for(unsigned i=0;i<64;++i){pitches[i]=static_cast<uint8_t>(48+bank*2+i%4);velocities[i]=100;gates[i]=75;}
+ }
+ for(unsigned t=0;t<4;++t)p.tracks[t]={0,static_cast<uint8_t>(t),64,100,0,0,0};
+ check(fmer_dsp_set_native(&p,fmer_dsp_state_generation()),"clock matrix scene accepted");
+ settings(2,1,static_cast<uint8_t>(source==6?3:source),1);
+ attacks.clear();messages.clear();
+}
+static void external_clock_matrix() {
+ fmer_dsp_set_event_tap(tap);
+ for(unsigned source:{1u,2u,6u})for(unsigned mode:{0u,1u,2u}) {
+  clock_fixture(mode,source);const auto errors=performance().performance_errors;
+  const auto wrong=source==1?2u:1u;
+  fmer_dsp_midi(0xfa,0,0,static_cast<uint8_t>(wrong));
+  for(unsigned n=0;n<12;++n){fmer_dsp_midi(0xf8,0,0,static_cast<uint8_t>(wrong));render(1470);}
+  check(!performance().running && attacks.empty(),"wrong source cannot launch or clock patterns");
+  fmer_dsp_midi(0x90,90,100,static_cast<uint8_t>(wrong));
+  check(fmer_dsp_active()>0,"notes are independent of selected timing transport");
+  fmer_dsp_midi(0x80,90,0,static_cast<uint8_t>(wrong));
+  check(fmer_dsp_transport(FMER_TRANSPORT_PLAY),"panel arms external pattern");
+  for(unsigned n=0;n<12;++n){fmer_dsp_midi(0xf8,0,0,static_cast<uint8_t>(source));render(1470);}
+  check(attacks.empty(),"transport receive waits for master Start even while clocks arrive");
+  fmer_dsp_midi(0xfa,0,0,static_cast<uint8_t>(source));
+  for(unsigned n=0;n<24;++n){fmer_dsp_midi(0xf8,0,0,static_cast<uint8_t>(source));render(1470);}
+  check(performance().seq_position==3,"USB/TRS clock advances exact step count in1V6V4T");
+  check(attacks.size()==(mode==2?16u:4u),"every enabled track emits every clocked step");
+  for(unsigned i=(mode==2?4u:1u);i<attacks.size();i+=(mode==2?4u:1u))
+   check(attacks[i].frame-attacks[i-(mode==2?4u:1u)].frame==8820,"pattern attack spacing follows75BPM received pulses");
+  fmer_pattern_state_t view{};fmer_dsp_get_pattern(&view);
+  std::printf("clock matrix source=%u mode=%u delay=%u\n",source,mode,view.delay_ms);
+  check(view.delay_ms>=799 && view.delay_ms<=801,"quarter delay follows external75BPM instead of internal120BPM");
+  auto before=attacks.size();auto step=performance().seq_position;
+  fmer_dsp_midi(0xfc,0,0,static_cast<uint8_t>(wrong));check(performance().running,"wrong-source Stop ignored");
+  for(unsigned n=0;n<12;++n){fmer_dsp_midi(0xf8,0,0,static_cast<uint8_t>(source));render(735);}
+  check(performance().seq_position==step+2,"tempo change preserves phase and pulse count");
+  for(unsigned n=0;n<36;++n){fmer_dsp_midi(0xf8,0,0,static_cast<uint8_t>(source));render(735);}
+  fmer_dsp_get_pattern(&view);check(view.delay_ms>=398 && view.delay_ms<=402,"synced delay follows master tempo change to150BPM");
+  fmer_dsp_midi(0xfc,0,0,static_cast<uint8_t>(source));before=attacks.size();render(5000);
+  check(!performance().running && attacks.size()==before,"selected-source Stop silences pattern advancement");
+  fmer_dsp_midi(0xf2,2,0,static_cast<uint8_t>(source));fmer_dsp_midi(0xfb,0,0,static_cast<uint8_t>(source));
+  fmer_dsp_midi(0xf8,0,0,static_cast<uint8_t>(source));render(128);
+  check(performance().seq_position==2,"Song Position and Continue seek all allocation modes");
+  check(count(0xfa)==0 && count(0xf8)==0 && count(0xfc)==0,"received timing never echoes to MIDI output");
+  if(source==2) {
+   fmer_dsp_midi_disconnected();check(performance().running,"USB removal does not stop independent TRS timing");
+  }
+  before=attacks.size();render(30000);check(!performance().running && attacks.size()==before,"clock loss stops without free-running new notes");
+  check(performance().performance_errors==errors,"matrix produces no scheduling/ownership errors");
+ }
+ // This entry path starts the legacy single-pattern sequencer directly from
+ // incoming Start. Joining ARP previously starved it of clock and render work.
+ for(unsigned source:{1u,2u,6u})for(unsigned mono:{0u,1u}) {
+  clock_fixture(mono,source);const auto errors=performance().performance_errors;
+  fmer_dsp_midi(0xfa,0,0,static_cast<uint8_t>(source));
+  for(unsigned n=0;n<12;++n){fmer_dsp_midi(0xf8,0,0,static_cast<uint8_t>(source));render(1470);}
+  edit(FMER_ARP_ENABLE,1);fmer_dsp_midi(0x90,84,100,3);messages.clear();attacks.clear();
+  for(unsigned n=0;n<24;++n){fmer_dsp_midi(0xf8,0,0,static_cast<uint8_t>(source));render(1470);}
+  unsigned seq=0,arp=0;for(auto m:messages)if((m.s&0xf0)==0x90&&m.b){if(m.a==84)++arp;else++seq;}
+  check(seq==4 && arp==4,"single-instrument arp and pattern receive the same external clock concurrently");
+  fmer_dsp_midi(0xfc,0,0,static_cast<uint8_t>(source));render(1000);messages.clear();
+  fmer_dsp_midi(0xfb,0,0,static_cast<uint8_t>(source));
+  for(unsigned n=0;n<24;++n){fmer_dsp_midi(0xf8,0,0,static_cast<uint8_t>(source));render(1470);}
+  seq=arp=0;for(auto m:messages)if((m.s&0xf0)==0x90&&m.b){if(m.a==84)++arp;else++seq;}
+  check(seq==4 && arp==4,"Continue resumes both generators without dropping pattern intent");
+  check(performance().performance_errors==errors,"concurrent external schedulers stay chronologically ordered");
+ }
+ fmer_dsp_panic();fmer_dsp_set_event_tap(nullptr);
+}
+static void sensing_isolation() {
+ clock_fixture(0,0);check(fmer_dsp_transport(FMER_TRANSPORT_PLAY),"internal transport for sensing check");
+ fmer_dsp_midi(0x90,90,100,1);fmer_dsp_midi(0x90,94,100,2);fmer_dsp_midi(0x90,97,100,3);
+ fmer_dsp_midi(0xfe,0,0,2);render(14000);
+ fmer_activity_state_t state{};fmer_dsp_get_activity(&state);
+ auto held=[&](unsigned pitch){return bool(state.gated_notes[pitch/32]&(1u<<(pitch%32)));};
+ check(performance().running && held(90) && held(97) && !held(94),"TRS sensing loss retires only TRS input while USB keys/panel/internal pattern survive");
+ fmer_dsp_midi(0xfe,0,0,1);render(14000);fmer_dsp_get_activity(&state);
+ check(performance().running && !held(90) && held(97),"USB sensing loss preserves independent panel/internal music");
+ fmer_dsp_midi(0x90,93,100,6);fmer_dsp_midi(0xfe,0,0,6);render(14000);fmer_dsp_get_activity(&state);
+ check(performance().running && !held(93) && held(97),"BLE sensing loss preserves panel and sequencer ownership");
+ fmer_dsp_panic();
+}
+static void ble_ownership_boundary() {
+ clock_fixture(0,0);check(fmer_dsp_transport(FMER_TRANSPORT_PLAY),"standalone sequence for BLE disconnect");render(128);
+ fmer_dsp_midi(0x90,90,100,6);fmer_dsp_midi(0x90,94,100,1);fmer_dsp_midi(0x90,97,100,3);
+ const auto before=messages.size();fmer_dsp_midi(0xb0,74,70,6);
+ check(messages.size()==before,"BLE input CC is not echoed through common output");
+ fmer_dsp_input_disconnected(6);fmer_activity_state_t state{};fmer_dsp_get_activity(&state);
+ auto held=[&](unsigned pitch){return bool(state.gated_notes[pitch/32]&(1u<<(pitch%32)));};
+ check(performance().running && !held(90) && held(94) && held(97),"BLE disconnect releases BLE notes, preserves USB/panel/sequence");
+ fmer_dsp_input_disconnected(4);check(performance().running,"sequencer source ID is never admitted as a transport-disconnect input");
+ fmer_dsp_panic();std::array<uint8_t,FMER_NATIVE_BYTES> wire{};
+ check(fmer_dsp_original_default(8,wire.data()),"BLE bank cache fixture");fmer_dsp_cache_sound(5,wire.data());
+ fmer_dsp_midi(0xb0,0,1,6);fmer_dsp_midi(0xc0,5,0,6);
+ fmer_controls_t c{};fmer_dsp_get_controls(&c);check(c.value[FMER_TRACK_SOUND]==5,"BLE bank1 selects its user slot");
+ fmer_dsp_midi(0xb0,0,0,1);fmer_dsp_midi(0xc0,6,0,1);fmer_dsp_get_controls(&c);
+ check(c.value[FMER_TRACK_SOUND]==70,"USB bank is independent of BLE bank");
+ fmer_dsp_midi(0xc0,5,0,6);fmer_dsp_get_controls(&c);check(c.value[FMER_TRACK_SOUND]==5,"USB program changes do not overwrite BLE bank selection");
+ fmer_dsp_input_disconnected(6);fmer_dsp_midi(0xc0,5,0,6);fmer_dsp_get_controls(&c);
+ check(c.value[FMER_TRACK_SOUND]==69,"new BLE session starts with default bank selection");
+ fmer_dsp_cache_sound(5,nullptr);
+ clock_fixture(0,6);fmer_dsp_midi(0xfa,0,0,6);fmer_dsp_midi(0xf8,0,0,6);render(128);
+ fmer_dsp_input_disconnected(1);check(performance().running,"USB disconnect cannot stop BLE-clocked pattern");
+ fmer_dsp_input_disconnected(6);check(!performance().running,"BLE disconnect stops its own clock followers immediately");
+}
+int main(){check(fmer_dsp_init(),"DSP init");fmer_dsp_get_native(&baseline);fmer_dsp_set_midi_output(output);routing();clocking();wheel();external_clock_matrix();sensing_isolation();ble_ownership_boundary();std::printf("PASS %u MIDI integration checks\n",checks);}

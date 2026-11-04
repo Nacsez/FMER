@@ -1,28 +1,28 @@
 # Public testing and feedback
 
-FMER is public before 1.0. The baseline is firmware **734-r2** and Companion
-**734 r5**, released as `build-734-r5`. Test the parts you use; you do not need to
-complete a checklist or submit feedback in every category.
+FMER uses numbered builds while developing toward 1.0. Use the version actually
+published on the downloads page and include both firmware and Companion revision
+in feedback. The current source milestone is736 / Companion revision2. Test the
+parts you use; there is no requirement to complete every category.
 
 ## Send useful feedback
 
 1. Start with the [current downloads](https://github.com/Nacsez/FMER/releases).
    Record the firmware build and the full Companion version from its footer.
 2. Open [an issue](https://github.com/Nacsez/FMER/issues/new/choose). Choose
-   **Bug report** for a reproducible problem, **Beta feedback** for a testing
+   **Bug report** for a reproducible problem, **Feedback** for a testing
    session, or **Workflow or feature suggestion** for an improvement.
 3. Explain what you tried, what you expected, what happened and whether it repeats.
    For a bug, keep separate problems in separate issues when practical.
-4. In Companion, open **Beta feedback**, enter any observations and select
+4. In Companion, open **Feedback & support**, enter any observations and select
    **Export feedback and diagnostic summary**. Review the local JSON, then attach
    it to the issue; ZIP it if necessary. Nothing uploads automatically.
 
-The r5 export identifies the build as 734 but does not distinguish every
-Companion revision. Please include the **r5** suffix from the footer yourself.
-Improving that diagnostic detail is tracked for the next Companion update.
+Companion736 revision2 includes its revision in the feedback export. Older
+packages may report only the firmware number; include their footer revision too.
 
 Useful context includes Windows version, initial firmware when installing,
-USB/TRS connections, 1V/4V/4T mode, internal/external clock, and the page or action
+USB/TRS connections, 1V/6V/4T mode, internal/external clock, and the page or action
 in use. A short video can clarify timing or navigation. Do not attach ROM dumps,
 entire AppData folders, private patch/project banks or credentials. Written
 feedback and media can contain personal information even when the diagnostic
@@ -37,7 +37,7 @@ to a tested-device count. Keep native backups before changing firmware.
 | Session | Try | Useful observations |
 |---|---|---|
 | First use | Extract ZIP, launch, connect, inspect/install, close and reopen | Starting firmware, progress/errors, successful final identity, stale connection state |
-| Sound design | Browse FM/VA/USER, switch modes, edit envelopes/FX and save | Parameter response, unexpected mode changes, patch recall |
+| Sound design | Browse Bank A/B and FM/VA sounds, switch modes, edit envelopes/FX and save | Parameter response, unexpected mode changes, patch recall |
 | Arrangement | Record notes/arp, edit rests/ties, chain patterns, use Song | Count-in alignment, held notes, transitions, saved project recall |
 | Performance | Mixer layers, queued launches, shortcuts and waveform views | Readability, response, sound continuity and reproducible overload cases |
 | MIDI | DAW or a direct USB peer; notes, clock, channels and reconnect | Exact topology, who supplies clock, duplicates, drift or stuck notes |
@@ -45,8 +45,9 @@ to a tested-device count. Keep native backups before changing firmware.
 | Companion library | Rename, organize, deploy, backup/restore | Destination clarity, preserved data and useful failure recovery |
 
 Do not deliberately risk important musical data or force unsupported firmware
-layouts. Bluetooth is not in the current release. It has a separate
-[engineering plan](BLUETOOTH_PLAN.md).
+layouts. 736 revision2 includes two-FMER Bluetooth MIDI. Report both unit builds,
+radio roles, clock sources and note routes when testing it. Audio over Bluetooth,
+three-unit groups and every PC/other-firmware combination are not supported.
 
 ## How feedback becomes a fix
 

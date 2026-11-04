@@ -1,3 +1,21 @@
+# Companion product record
+
+## Current 736 revision 2 work
+
+The current candidate includes two editable64-slot banks, reusable instrument
+loadouts, named-unit library profiles, exact package revision in diagnostic
+exports, illustrated offline Help and guided recovery operations. The firmware
+implements two-FMER Bluetooth MIDI; Bluetooth audio and group connections are
+not implemented. Full release qualification remains open after the connected
+mixed-load reserve miss and intermittent connection failure. Read
+[release notes](release/RELEASE_NOTES_736.md),
+[installation boundaries](release/INSTALLATION_736.md) and
+[current qualification](release/QUALIFICATION_736_R2.md).
+
+The dated sections below preserve earlier product decisions and acceptance
+limits. References there to734, deferred Bluetooth or older menus describe those
+historical checkpoints rather than current candidate behavior.
+
 ## Companion734 r5 candidate - 21 October 2026
 
 Fix editor saves after PC-bank resets or changes in another tab. Preserve drafts and unrelated slots, review changed destinations, and retain the backend revision check. Return to PC sound banks refreshes saved values. OEM/default catalogs and firmware734-r2 remain unchanged. See release/COMPANION_R5_QA.md.

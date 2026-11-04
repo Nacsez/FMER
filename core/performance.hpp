@@ -112,6 +112,10 @@ public:
     bool clock(std::uint64_t frame, std::uint32_t period_frames, EventSink sink);
     bool song_position(std::uint16_t sixteenths, std::uint64_t frame, EventSink sink);
     bool running() const { return running_; }
+    std::uint64_t next_event_frame() const {
+        if(!running_)return UINT64_MAX;
+        return external_ || release_frame_<next_clock_ ? release_frame_ : next_clock_;
+    }
     std::size_t selected_pattern() const { return selected_; }
     std::size_t queued_pattern() const { return queued_; } // pattern_count = none
     std::size_t playing_step() const { return played_position_; }

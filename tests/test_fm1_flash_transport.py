@@ -1079,5 +1079,191 @@ class TransportTests(unittest.TestCase):
                 updater.qualify_package(path, "not-a-hash", "1" * 64)
 
 
+class PostWriteReopenTests(unittest.TestCase):
+    """Exercise actual identity framing, buffer requeue and WinMM cleanup."""
+    def setUp(self):
+        self.retained_before = list(bridge._unreleased_sessions)
+
+    def tearDown(self):
+        bridge._unreleased_sessions[:] = self.retained_before
+
+    def harness(self, *, drops=1, failure=None, cleanup_error=None, stop_error=6,
+                physical=True, changed=False, identity=None, elapsed=None, disconnect_delay=20):
+        class RebootWinMM(FakeWinMM):
+            target_location = None
+            def __init__(self):
+                super().__init__()
+                self.sessions, self.enumerations, self.sent = [], 0, []
+                self.current = None
+                self.disconnected = False
+
+            def enumerate(self):
+                self.enumerations += 1
+                rows = [caps_row(1), caps_row(2)]
+                if physical:
+                    for row in rows:
+                        row.update(interface_sha256=('b' if changed and self.enumerations > 1 else 'a')*64,
+                                   location_paths=['PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(10)'])
+                return dict(inputs=rows[:1], outputs=rows[1:])
+
+            def checked(self, name, *args):
+                super().checked(name, *args)
+                if name == 'midiOutLongMsg':
+                    header = ct.cast(args[1], ct.POINTER(bridge.MidiHeader)).contents
+                    self.sent.append(ct.string_at(header.lpData, header.dwBufferLength))
+                    field = (identity or updater.TARGET_ID).encode().ljust(27, b'\0')
+                    body = b'\x00\x59\x11\x1b\0\0' + field + bytes([~sum(field)&255])
+                    packet = b'\xf0' + protocol.pack_seven_bit(body) + b'\xf7'
+                    incoming, storage = self.current.buffers[0]
+                    ct.memmove(incoming.lpData, packet, len(packet))
+                    incoming.dwBytesRecorded = len(packet)
+                    self.current._callback(101, bridge.MIM_LONGDATA, 0, ct.addressof(incoming), 5)
+                    self.disconnected = len(self.sessions) <= drops
+                if self.disconnected and name == 'midiInAddBuffer':
+                    if elapsed is not None: elapsed[0] += disconnect_delay
+                    raise failure or bridge.WinMMError(name, 6)
+                if self.disconnected and name == 'midiInStop' and stop_error is not None:
+                    raise bridge.WinMMError(name, stop_error)
+                if self.disconnected and name == cleanup_error:
+                    raise bridge.WinMMError(name, 5)
+
+        api, journal = RebootWinMM(), RecordJournal()
+        real_session = updater.MidiSession
+        def construct(*args):
+            api.disconnected = False
+            api.current = real_session(*args)
+            api.sessions.append(api.current)
+            return api.current
+        return api, journal, construct
+
+    def discover(self, api, journal, construct, *, enabled=True, elapsed=None):
+        from contextlib import ExitStack
+        import unit_endpoints
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(updater, 'MidiSession', side_effect=construct))
+            stack.enter_context(patch.object(unit_endpoints, 'verify_opened'))
+            stack.enter_context(patch.object(unit_endpoints, 'annotate', side_effect=lambda api, rows: rows))
+            stack.enter_context(patch.object(updater.time, 'sleep', side_effect=(
+                (lambda seconds: elapsed.__setitem__(0, elapsed[0]+seconds)) if elapsed is not None else None)))
+            if elapsed is not None:
+                stack.enter_context(patch.object(updater.time, 'monotonic', side_effect=lambda: elapsed[0]))
+            return updater.find_session(api, updater.TARGET_ID, journal, wait=45,
+                retry_identity_timeout=True, retry_post_write_disconnect=enabled)
+
+    def test_actual_buffer_race_reopens_after_release_and_fresh_identity_only(self):
+        for stop_error in (None, 6):
+            with self.subTest(stop_error=stop_error):
+                api, journal, construct = self.harness(stop_error=stop_error)
+                result = self.discover(api, journal, construct)
+                self.assertIs(result, api.sessions[1])
+                self.assertIsNone(api.sessions[0].verified_identity)  # Buffered reply is not accepted.
+                self.assertEqual(result.verified_identity, updater.TARGET_ID)
+                self.assertEqual(api.sent, [protocol.IDENTITY_QUERY]*2)
+                self.assertNotIn(api.sessions[0], bridge._unreleased_sessions)
+                self.assertEqual(result.close(), [])
+                reopen = next(e for e in journal.events if e['event']=='post_write_verification_reopen')
+                self.assertEqual(reopen['attempt'], 1)
+                self.assertTrue(reopen['image_written'])
+                self.assertFalse(reopen['startup_verified'])
+                self.assertFalse(reopen['firmware_transfer_repeated'])
+
+    def test_opt_in_is_required_and_other_errors_never_retry(self):
+        cases = [(False, None), (True, bridge.WinMMError('midiInAddBuffer', 5)),
+                 (True, bridge.WinMMError('midiInStart', 6)),
+                 (True, bridge.BridgeError('midiInAddBuffer returned MMRESULT 6'))]
+        for enabled, error in cases:
+            with self.subTest(enabled=enabled, error=error):
+                api, journal, construct = self.harness(failure=error)
+                with self.assertRaises(bridge.BridgeError): self.discover(api, journal, construct, enabled=enabled)
+                self.assertEqual(len(api.sessions), 1)
+                self.assertFalse(any(e['event']=='post_write_verification_reopen' for e in journal.events))
+
+    def test_uncertain_cleanup_is_never_reopened(self):
+        for operation in ('midiInReset', 'midiInUnprepareHeader', 'midiInClose', 'midiOutClose'):
+            with self.subTest(operation=operation):
+                api, journal, construct = self.harness(cleanup_error=operation)
+                with self.assertRaisesRegex(updater.UpdateError, 'not fully released'):
+                    self.discover(api, journal, construct)
+                self.assertEqual(len(api.sessions), 1)
+                self.assertIn(api.sessions[0], bridge._unreleased_sessions)
+        api, journal, construct = self.harness(stop_error=5)
+        with self.assertRaisesRegex(updater.UpdateError, 'not fully released'):
+            self.discover(api, journal, construct)
+        self.assertEqual(len(api.sessions), 1)
+
+    def test_missing_or_changed_physical_target_refuses_retry(self):
+        for kwargs, message in ((dict(physical=False), 'identity is unavailable'), (dict(changed=True), 'target changed')):
+            with self.subTest(kwargs=kwargs):
+                api, journal, construct = self.harness(**kwargs)
+                with self.assertRaisesRegex(updater.UpdateError, message): self.discover(api, journal, construct)
+                self.assertEqual(len(api.sessions), 1)
+                self.assertEqual(api.sent, [protocol.IDENTITY_QUERY])
+
+    def test_unexpected_identity_after_reopen_is_fatal(self):
+        api, journal, construct = self.harness(identity='FM-1_999')
+        with self.assertRaisesRegex(updater.UpdateError, 'Unexpected identity'):
+            self.discover(api, journal, construct)
+        self.assertEqual(len(api.sessions), 2)
+        self.assertTrue(all(s.closed for s in api.sessions))
+
+    def test_maximum_three_reopens_and_original_deadline_are_retained(self):
+        api, journal, construct = self.harness(drops=10)
+        with self.assertRaisesRegex(updater.UpdateError, 'reconnect limit'):
+            self.discover(api, journal, construct)
+        self.assertEqual(len(api.sessions), 4)
+        self.assertEqual([e['attempt'] for e in journal.events if e['event']=='post_write_verification_reopen'], [1,2,3])
+        elapsed = [0.0]
+        api, journal, construct = self.harness(drops=10, elapsed=elapsed)
+        with self.assertRaisesRegex(updater.UpdateError, 'reconnect limit'):
+            self.discover(api, journal, construct, elapsed=elapsed)
+        self.assertEqual(len(api.sessions), 3)
+        self.assertEqual([e['attempt'] for e in journal.events if e['event']=='post_write_verification_reopen'], [1,2])
+        self.assertTrue(all(s.closed for s in api.sessions))
+
+    def test_retry_requires_complete_open_and_no_unreleased_output(self):
+        # AddBuffer/NODRIVER while opening is not the observed identity race:
+        # no output handle was opened/released, so admission remains closed.
+        class OpeningFailure(FakeWinMM):
+            def checked(self, name, *args):
+                super().checked(name, *args)
+                if name == 'midiInAddBuffer': raise bridge.WinMMError(name, 6)
+        session = updater.MidiSession(OpeningFailure(), (caps_row(),caps_row(2)), RecordJournal())
+        with self.assertRaises(bridge.WinMMError) as caught: session.__enter__()
+        self.assertFalse(session.release_post_write_disconnect(caught.exception))
+
+    def test_no_new_enumeration_or_open_after_reconnect_sleep_crosses_deadline(self):
+        elapsed = [0.0]
+        api, journal, construct = self.harness(elapsed=elapsed, disconnect_delay=44.9)
+        with self.assertRaisesRegex(updater.UpdateError, 'reconnect deadline'):
+            self.discover(api, journal, construct, elapsed=elapsed)
+        self.assertEqual(len(api.sessions), 1)
+        self.assertEqual(api.enumerations, 1)
+        self.assertTrue(api.sessions[0].closed)
+        self.assertEqual(api.sent, [protocol.IDENTITY_QUERY])
+
+    def test_perform_update_enables_reopen_only_after_stage_two_and_never_replays(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                sessions = [Mock() for _ in range(3)]
+                for session in sessions:
+                    session.close.return_value = []
+                    session.loader_control.return_value = ready_status()
+                journal = RecordJournal()
+                outcomes = sessions[:2] + ([bridge.WinMMError('midiInAddBuffer',6)] if fail else sessions[2:])
+                with patch.object(updater,'find_session',side_effect=outcomes) as find, patch.object(updater,'serve') as serve:
+                    if fail:
+                        with self.assertRaisesRegex(updater.UpdateError, 'transfer finished.*startup could not be confirmed'):
+                            updater.perform_update(Mock(),qualified_package(),journal)
+                    else: updater.perform_update(Mock(),qualified_package(),journal)
+                self.assertEqual([c.args[2] for c in serve.call_args_list], [1,2])
+                self.assertEqual([c.kwargs.get('retry_post_write_disconnect',False) for c in find.call_args_list],[False,False,True])
+                self.assertEqual(find.call_args_list[-1].kwargs['wait'],45.0)
+                if fail:
+                    record = journal.events[-1]
+                    self.assertEqual(record['event'],'post_write_verification_failed')
+                    self.assertTrue(record['image_written']);self.assertFalse(record['startup_verified'])
+                    self.assertIn('MMRESULT 6',record['error'])
+
+
 if __name__ == "__main__":
     unittest.main()

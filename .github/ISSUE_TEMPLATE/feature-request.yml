@@ -5,7 +5,7 @@ labels: ["enhancement", "triage"]
 body:
   - type: markdown
     attributes:
-      value: "Suggestions and testing are welcome. Code contributions require prior maintainer permission. Bluetooth is being investigated and is not supported in the current release."
+      value: "Suggestions and testing are welcome. Code contributions require prior maintainer permission. FMER 736 revision 2 supports MIDI between two FMER units, with defined connected-load and saved-state checks completed. Bluetooth audio, groups of three or more and general computer/other-firmware interoperability are separate future work. Check the published release notes and qualification record for the version you use."
   - type: textarea
     id: workflow
     attributes:

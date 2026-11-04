@@ -64,6 +64,16 @@ storage layout; it is not relicensed by this FMER decision. See
 
 ## Attribution and project direction
 
+The source-built RAM recovery helper introduced in736 development uses the
+MIT-licensed subset of Julius Vitkauskas's `m-bootloader`, pinned at
+`64b74d009e6d21fe85ca60754b7c01d438214804`. It retains its MIT terms and complete
+copyright/license notice in `third_party/m_bootloader/LICENSE`; it is not
+blanket-relicensed as GPL. FMER's surrounding host code remains GPL-3.0-only.
+Bundling the reviewed source-built helper requires its source, provenance,
+build script and notice, without any private ROM or proprietary bootstrap.
+The license permits this source integration; hardware qualification is a
+separate requirement. This does not grant rights to stockV16 firmware/patches.
+
 Keep existing copyright notices, license texts, provenance and modification
 notices. [NOTICE](NOTICE) identifies the incorporated foundations;
 [DEPENDENCIES.md](DEPENDENCIES.md) records versions and limitations.

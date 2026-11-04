@@ -4,7 +4,7 @@
     "product": "FM-1_016",
     "sha256": "d017fb65e70aca97ee29d944470c3515a74581df5c0576bf70de917c7b2b61d5",
     "bytes": 718196,
-    "reason": "This is the official V16 package. It replaces the boot region and changes the application and saved-data layout. The released Companion updater cannot safely install it or migrate V16 back to FMER. Use a complete backup and the manufacturer's update procedure; recognition here does not authorize a write. V16's DX7 bank exports can be imported as FM voices; projects, FX and global settings are not converted."
+    "reason": "This is the official V16 package. It replaces the boot region and changes the application and saved-data layout, so Companion does not install this vendor update. To move a supported V16 unit to FMER, use Original V16 to FMER in Companion: create the verified full-ROM backup, review the migration and follow the restart instructions. V16 musical data remains in that backup; projects, FX and global settings are not converted. Exported V16 DX7 banks can be imported separately as FM voices."
   },
   {
     "title": "Baud Girl 102",

@@ -1,5 +1,13 @@
 # Selected Google MSFA engine
 
+The 2026-11-03 736 pass places the unchanged scalar modulated and pure operator
+sample loops in 318 bytes of the existing target RAM-text region. XIP wrappers
+use the compiler's ordinary indirect-call ABI to cross pi32v2's direct-branch
+range. The sine lookup is explicitly inlined in those loops. No arithmetic,
+table, precision, phase, envelope, sample rate or voice count changes; the
+feedback kernel remains in XIP. These are not flash-busy-safe entry points.
+Host PCM equivalence and actual target timing are separate qualification gates.
+
 The 2026-10-24 CPU pass adds `Dx7Note::init_tuning`, called by FMER's existing
 once-only table initialization before audio starts. It computes all100 fine
 tuning offsets with the original double-log/floor expression and the same

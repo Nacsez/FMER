@@ -1,5 +1,43 @@
 # Bluetooth MIDI: post-release engineering plan
 
+## Current disposition: 736 revision 2
+
+The candidate now implements a musician-facing two-FMER Bluetooth MIDI page and
+has passed bounded physical pairing, notes and clock tests. That supersedes the
+early absence of a radio backend below. It does not close release qualification:
+the latest connected mixed-track workload reaches 2,230 microseconds against the
+unchanged 2,177-microsecond reserve gate, and intermittent connection error0x3E
+still needs resolution. See [current qualification](QUALIFICATION_736_R2.md) and
+[the menu workflow](BLUETOOTH_UI_736.md).
+
+No Bluetooth audio or group capability is implemented. General PC/other-firmware
+interoperability, radio power cost and musical clock jitter remain separate
+qualification work. The multi-link diagram and capacity targets below describe
+the original investigation, not supported functions or measured current budgets.
+
+## Historical research plan and failed experiments
+
+The dated records below are retained unchanged. Their proposed next steps and
+radio-disabled baseline describe those earlier checkpoints, not the current
+two-unit candidate. Use the current 2,177-microsecond reserve gate for new runs;
+the older 2,176-microsecond prose is historical.
+
+**30 October physical gate: failed.** Malachite's experimental boot was stopped
+by the PC-limit guard during RF initialization, with an invalid1MiB-shifted
+return address. The completed RAM-isolation follow-up also failed before
+advertising, now with an invalid-bus exception reading a BSS flag in group10.
+Wired736 remains independent and radio-disabled. See the exact
+retained exceptions and reproducible isolated RAM probe in
+[Bluetooth736](BLUETOOTH_736.md); do not proceed to pairing tests until boot is
+qualified. Next capture full fault registers/effective address and use a minimal
+RF-only board. Citrine and Amethyst received neither experimental image.
+
+**30 October update:** [Bluetooth 736](BLUETOOTH_736.md) supersedes the next-step
+choice below. A source-only, task-free single-link controller/host is imported,
+hash-pinned and compiled behind an experimental flag; 14 host tests pass. The
+current implementation can investigate a pair, not the multi-link star in the
+older diagram. Keep the timing, preservation and physical qualification gates.
+
 21 October 2026. **Research GO; release inclusion remains NO-GO until qualified.**
 The owner has resumed planning after the first public release. Current firmware
 734-r2 has no active Bluetooth radio backend. No firmware or unit is changed by

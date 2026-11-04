@@ -18,7 +18,7 @@ int main(int argc, char** argv) {
         std::array<float,257> audio{};
         constexpr std::size_t chunks[]{1,17,63,64,65,127,128,257};
         std::uint64_t frames=0;
-        for(unsigned scenario=0;scenario<104;++scenario) {
+        for(unsigned scenario=0;scenario<144;++scenario) {
             fmer::Synth s;
             std::array<fmer::PartParameters,4> p{};
             s.set_voice_budget(4);
@@ -26,7 +26,18 @@ int main(int argc, char** argv) {
             s.set_parts_enabled(parts);s.set_mono(!parts);
             for(unsigned t=0;t<4;++t) {
                 auto& q=p[t];
-                if(scenario>=40) {
+                if(scenario>=104) {
+                    // Exercise the zero-gain fast path and phase continuity
+                    // through repeated live LFO toggles in every VA waveform,
+                    // both playing modes, depths and initial enable states.
+                    q.engine=fmer::SynthEngine::va;
+                    q.va.waveform=static_cast<fmer::VaWaveform>((scenario-104)/8);
+                    q.va.cutoff_hz=3500;q.va.resonance=.6f;q.va.attack_ms=3;
+                    q.va.decay_ms=19;q.va.sustain=.71f;q.va.release_ms=29;
+                    q.va.lfo_depth_cents=(scenario/4)%2?100.f:37.f;
+                    q.va.lfo_rate_hz=static_cast<float>(t+1)*2.5f;
+                    q.lfo_enabled=(scenario/2)%2!=0;
+                } else if(scenario>=40) {
                     fmer::FactoryPreset preset;
                     if(!fmer::load_factory_preset(scenario-40,preset))throw std::runtime_error("factory fixture");
                     q.patch=preset.patch;q.va=preset.va;q.engine=preset.engine;q.lfo_enabled=preset.lfo_enabled;
@@ -80,6 +91,11 @@ int main(int argc, char** argv) {
                     s.configure_part(t,p[t]);
                 }
                 if(block==64&&!parts)set_single(0);
+                if(block==37||block==69||block==107||block==139) {
+                    const bool enabled=block==37||block==107;
+                    for(unsigned t=0;t<4;++t){p[t].lfo_enabled=enabled;s.configure_part(t,p[t]);}
+                    s.set_lfo_enabled(enabled);
+                }
                 if(block==93)s.panic();
                 if(block%23==22)for(unsigned t=0;t<(parts?4u:1u);++t) {
                     if(parts)s.part_note_off(t,t,notes[t],4);else s.note_off(0,notes[t],1);
@@ -92,10 +108,12 @@ int main(int argc, char** argv) {
                     stats.retriggers,stats.clipped_samples,stats.rejected_events,stats.active_voices,
                     stats.released_voices,stats.peak_voices};
                 out.write(reinterpret_cast<const char*>(values),sizeof(values));frames+=count;
+                std::int16_t scope[4][32]{};s.part_scopes(scope);
+                out.write(reinterpret_cast<const char*>(scope),sizeof(scope));
             }
         }
         out.close();if(!out)throw std::runtime_error("capture write failed");
-        std::cout<<"104 cases; "<<frames<<" exact float samples plus ownership/statistics captured\n";
+        std::cout<<"144 cases; "<<frames<<" exact float samples plus ownership/statistics and four scopes captured\n";
         return 0;
     }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
 }

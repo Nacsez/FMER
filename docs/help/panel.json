@@ -109,7 +109,7 @@
     "Resonance",
     "Reverb return",
     "Delay return",
-    "ALGORITHM: filter type."
+    "Turn an amount to focus its effect. ALGORITHM: Filter type / Reverb model / Delay Clean or Warm. SEL+ALGORITHM: delay division."
   ],
   [
     "FX / MODULATION",
@@ -125,7 +125,7 @@
     "Delay feedback",
     "Reverb decay",
     "Reverb model",
-    "ALGORITHM selects Free ms0 or division1..7. Actual milliseconds shown; MAX means the one-second capacity."
+    "K1 follows free milliseconds or synced division. ALGORITHM chooses the focused Delay or Reverb character; SEL+ALGORITHM selects the division. MAX means one-second capacity."
   ],
   [
     "FX / SIGNAL CHAIN",
@@ -281,7 +281,7 @@
   ],
   [
     "GLO / MIDI OUTPUT",
-    "SEND: Off / Keys / ARP+SEQ / Auto",
+    "SEND: note source",
     "KEY CH: base output1..16",
     "HEAR FMER: local audio",
     "CH MODE: Split / Merged",
@@ -289,11 +289,11 @@
   ],
   [
     "GLO / MIDI CLOCK",
-    "TEMPO: Own BPM / USB In / TRS In",
+    "TEMPO: clock source",
     "SEND CLOCK",
     "MIDI START: follow transport",
     "SEND KNOBS: supported CC",
-    "SEL stores global MIDI settings. GLO advances pages; SEL never pages this family."
+    "OWN BPM / USB CLOCK / TRS CLOCK / BLE CLOCK. SEL saves setup and turns radio Off. GLO advances pages. BLE CLOCK needs a radio-enabled build and active peer."
   ],
   [
     "GLO / USB LINK",
@@ -302,6 +302,14 @@
     "Inactive",
     "Inactive",
     "Unplug PC first. SEL applies volatile role; power-on returns PC USB. One direct peer; no USB audio between units. Return to PC/NORMAL before companion use."
+  ],
+  [
+    "GLO / BLUETOOTH MIDI",
+    "Radio mode",
+    "Peer",
+    "Clock source",
+    "Note send route",
+    "K1: OFF / DISCOVERABLE / FIND UNIT. SEL applies/connects/disconnects. K2 / ALGORITHM selects peer. K3 clock and K4 note Send edit in place. Radio starts Off; no Bluetooth audio."
   ],
   [
     "GLO / ICON LEGEND",
@@ -325,7 +333,7 @@
     "Read-only",
     "Read-only",
     "Read-only",
-    "Version/performance diagnostics. Battery percentage is an estimate; unknown charge displays dashes. GLO advances; SEL never pages."
+    "Version/performance diagnostics. Battery percentage is an estimate; unknown charge displays dashes. GLO advances; SEL never pages. STARTUP shows NONE / SAVED / PENDING / WAIT / FAILED for the quiet working-state checkpoint."
   ],
   [
     "GLO / RESET/CLEAR",

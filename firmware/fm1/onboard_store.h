@@ -8,7 +8,7 @@ static char *reply_begin(uint8_t *,uint32_t);
 static void reply_end(uint8_t *,char *);
 static void native_result_reply(uint32_t,uint32_t,uint32_t);
 static uint32_t storage_boot_scanning;
-static fmer_midi_settings_t storage_midi_frozen;
+
 static int storage_read(void *ctx,uint32_t off,void *dst,uint32_t n)
 {
  (void)ctx;
@@ -61,6 +61,8 @@ static void storage_catalog(void)
 static void storage_boot(void)
 {
  uint32_t slot;storage_result=FMER_STORE_NOT_READY;storage_ready=0;
+ fmer_startup_policy_init(&startup_policy,fm1_ms);startup_policy.load_result=FMER_STORE_EMPTY;
+ startup_quiet_seen=0;startup_wait_mask=0;startup_last_host_ms=fm1_ms;
  if(diag.flash_id!=0x856014u)return;
  storage_boot_scanning=1;
  storage_boot_result=fmer_store_mount(&onboard_store,&storage_io);
@@ -80,8 +82,8 @@ static void storage_boot(void)
  if(slot<16u&&(storage_project_present&(1u<<slot))){
   storage_action=9;storage_slot=slot;storage_result=fmer_bank_project_load(&onboard_bank,&onboard_store,slot,storage_wire);
  }else{
-  slot=onboard_bank.latest_slot;if(slot>=128u||!storage_has_slot(slot))return;
-  storage_action=2;storage_slot=slot;storage_result=fmer_bank_load(&onboard_bank,&onboard_store,slot,storage_wire,fmer_dsp_original_default);
+  slot=onboard_bank.latest_slot;
+  storage_action=2;storage_slot=slot;storage_result=slot<128u&&storage_has_slot(slot)?fmer_bank_load(&onboard_bank,&onboard_store,slot,storage_wire,fmer_dsp_original_default):FMER_STORE_EMPTY;
  }
  if(storage_result==FMER_STORE_OK){
   if(storage_action==2u&&onboard_bank.layout==3u){
@@ -95,10 +97,29 @@ static void storage_boot(void)
   if(fmer_native_decode(storage_wire,FMER_NATIVE_BYTES,&native_import_pending)!=FMER_NATIVE_OK||!fmer_dsp_set_native(&native_import_pending,fmer_dsp_state_generation()))storage_result=12;
   else{panel_state.save_scope=storage_action==9;panel_state.save_slot=slot%64u;panel_state.save_bank=panel_state.save_scope?0:slot/64u;}
  }
-
+ /* Named projects/sounds provide the historical fallback. A newer, validated
+  * independent checkpoint wins last; it never writes a named slot at boot. */
+ startup_policy.load_result=fmer_startup_load(&onboard_bank,&onboard_store,storage_wire,&storage_midi_frozen);
+ if(startup_policy.load_result==FMER_STORE_OK){
+  if(fmer_native_decode(storage_wire,FMER_NATIVE_BYTES,&native_import_pending)!=FMER_NATIVE_OK ||
+     !fmer_dsp_set_native(&native_import_pending,fmer_dsp_state_generation()))startup_policy.load_result=FMER_STORE_VERIFY;
+  else {
+   startup_policy.loaded=startup_policy.have_crc=1;
+   startup_policy.saved_crc=fmer_startup_fingerprint(storage_wire,&storage_midi_frozen);
+   midi_requested=storage_midi_frozen;panel_state.midi=midi_requested;fmer_dsp_set_midi_settings(&midi_requested);
+  }
+ }
+ if(startup_policy.load_result!=FMER_STORE_OK && startup_policy.load_result!=FMER_STORE_EMPTY){
+  startup_policy.failed=1;startup_policy.last_result=startup_policy.load_result;
+ }
 }
 static void storage_finish(uint32_t result)
 {
+ if(storage_action==13u && result){
+  startup_policy.last_result=result;
+  if(result==10u||result==11u){startup_policy.stable_ms=fm1_ms;startup_quiet_seen=0;}
+  else {startup_policy.failed=1;startup_policy.last_attempt=fm1_ms;}
+ }
  storage_result=result;storage_busy=0;storage_finished_job=storage_job;
  trace_event(FMER_TRACE_STORAGE,storage_slot,(int32_t)result,storage_action);
 }
@@ -121,7 +142,7 @@ static void storage_request(uint32_t action,uint32_t slot)
  if(storage_busy)return;
  if(!++storage_serial)storage_serial=1;storage_job=storage_serial;
  storage_slot=slot;storage_action=action;storage_started=fm1_ms;storage_requested_generation=native_live_generation;
- if(slot>=((action==8||action==9)?16u:128u)||action<1u||action>12u){storage_finish(FMER_STORE_ARGUMENT);return;}
+ if(slot>=((action==8||action==9)?16u:128u)||action<1u||action>13u){storage_finish(FMER_STORE_ARGUMENT);return;}
  if(!storage_ready||!diag.ready||(onboard_bank.layout!=3u&&action!=2u&&action!=7u)){storage_finish(FMER_STORE_NOT_READY);return;}
  if(midi_pending||native_import_ready||native_transfer.active||native_capture_request!=native_capture_done||native_capture_handled!=native_capture_done){storage_finish(10);return;}
  storage_midi_frozen=midi_requested;storage_busy=1;storage_result=10;
@@ -161,7 +182,8 @@ static void storage_service(void)
  if(storage_audio_paused!=1u){storage_audio_paused=0;storage_finish(11);return;}
  /* The ISR acknowledged quiet ownership and stopped DMA; only main writes.
   * Preserve its frozen bytes through all verification, then publish catalog. */
- result=storage_action==1u?fmer_bank_save(&onboard_bank,&onboard_store,storage_slot,storage_wire):
+ result=storage_action==13u?fmer_startup_save(&onboard_bank,&onboard_store,storage_wire,&storage_midi_frozen):
+     storage_action==1u?fmer_bank_save(&onboard_bank,&onboard_store,storage_slot,storage_wire):
      storage_action==6u?fmer_bank_save_midi(&onboard_bank,&onboard_store,&storage_midi_frozen):
      storage_action==7u?fmer_bank_initialize(&onboard_bank,&onboard_store):
      storage_action==8u?fmer_bank_project_save(&onboard_bank,&onboard_store,storage_slot,storage_wire):
@@ -178,6 +200,18 @@ static void storage_service(void)
   native_save_token=storage_capture_token;native_saved_generation=storage_saved_revision;native_save_state=2;
   panel_state.save_scope=storage_action==8u;panel_state.save_slot=storage_slot%64u;panel_state.save_bank=panel_state.save_scope?0:storage_slot/64u;
  }
+ /* Explicit Save/Profile also checkpoints the complete current setup during
+  * this same already-quiet handoff. A checkpoint failure is reported separately;
+  * it never turns an acknowledged named sound/project save into a false failure. */
+ if(result==FMER_STORE_OK && (storage_action==1u||storage_action==8u||storage_action==6u||storage_action==11u||storage_action==13u)){
+  uint32_t saved=storage_action==13u?result:fmer_startup_save(&onboard_bank,&onboard_store,storage_wire,&storage_midi_frozen);
+  fmer_startup_completed(&startup_policy,fmer_startup_fingerprint(storage_wire,&storage_midi_frozen),saved,fm1_ms);
+  startup_policy.seen=0;
+ }else if(result==FMER_STORE_OK && (storage_action>=3u&&storage_action<=5u||storage_action==7u||storage_action==10u||storage_action==12u)){
+  /* Epoch/default resets invalidate old checkpoints. Do not immediately revive
+   * the pre-reset working snapshot; a later edit can establish a new one. */
+  fmer_startup_policy_init(&startup_policy,fm1_ms);startup_policy.last_attempt=fm1_ms;
+ }
  /* Failed writes can have committed despite a lost acknowledgement. Remount
   * before any future mutation; never retry with stale indexes. */
  if(!onboard_store.mounted) {
@@ -185,7 +219,7 @@ static void storage_service(void)
   storage_ready=(mounted==FMER_STORE_OK || mounted==FMER_STORE_FOREIGN);
   if(storage_ready && fmer_bank_mount(&onboard_bank,&onboard_store)!=FMER_STORE_OK)storage_ready=0;
  }
- if(storage_ready)storage_catalog();
+ if(storage_ready && storage_action!=13u)storage_catalog();
  if(storage_ready && (storage_action==11u || storage_action==12u))fmer_dsp_set_fx_default(onboard_bank.fx_default,result==FMER_STORE_OK && storage_action==12u);
  memset(abuf,0,sizeof abuf);storage_audio_paused=0;RING_PUBLISH();FM1_ALNK_CON0|=0x800u;
  storage_finish(result);
@@ -237,5 +271,69 @@ static void storage_project_export(uint32_t slot)
  result=fmer_bank_project_load(&onboard_bank,&onboard_store,slot,native_export_wire);
  if(result!=FMER_STORE_OK){native_export_token=0;native_result_reply(30,slot,FMER_NATIVE_FORMAT);return;}
  if(!++native_serial)native_serial=1;native_export_token=native_serial;native_result_reply(30,slot,FMER_NATIVE_OK);
+}
+
+/* Autosave does not force radio disconnect, USB stream gaps or a sounding tail
+ * to stop. These checks are main-loop XIP code, except the final pause recheck;
+ * the latter only reads bounded state/buffers and performs no I/O or CRC. */
+static int startup_pause_safe(void)
+{
+ uint32_t i;
+ if(fm1_in.notes||fm1_in.buttons||fmer_dsp_active()||performance_state.running||performance_state.recording||performance_state.arp_held||
+    uac.alt||uac.go||link_host||updating)return 0;
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+ if(fmer_ble_enabled||fmer_ble_linked)return 0;
+#endif
+ for(i=0;i<sizeof q15/sizeof q15[0];i++)if(q15[i])return 0;
+ return 1;
+}
+static uint32_t startup_waiting(void)
+{
+ uint32_t mask=0;
+ if(!storage_ready||onboard_bank.layout!=3u||!diag.ready||diag.safe_mode||updating)mask|=1u;
+ if(fm1_in.notes||fm1_in.buttons||diag.voices||performance_state.running||performance_state.recording||performance_state.arp_held)mask|=2u;
+ if(storage_busy||native_import_ready||native_transfer.active||native_capture_request!=native_capture_done||native_capture_handled!=native_capture_done||
+    midi_pending||patch_ready||parameter_ready||audition_pending||transport_read!=transport_write||mi_r!=mi_w||controls_generation!=diag.controls_applied)mask|=4u;
+ if(uac.alt||uac.go||link_host)mask|=8u;
+#if defined(FMER_EXPERIMENTAL_BLE) && FMER_EXPERIMENTAL_BLE
+ if(fmer_ble_enabled||fmer_ble_linked)mask|=16u;
+#endif
+ if((uint32_t)(fm1_ms-startup_last_host_ms)<FMER_STARTUP_SETTLE_MS)mask|=32u;
+ return mask;
+}
+static int startup_capture_ready(void)
+{
+ uint32_t crc=fmer_startup_fingerprint(storage_wire,&storage_midi_frozen);
+ if(startup_policy.have_crc && crc==startup_policy.saved_crc){
+  startup_policy.dirty=0;storage_finish(FMER_STORE_OK);return 0;
+ }
+ if(!startup_pause_safe() || (uint32_t)(fm1_ms-startup_last_host_ms)<FMER_STARTUP_SETTLE_MS){
+  /* A new note or inspection arrived while copying; retain dirty state without
+   * a sticky storage error, and debounce again instead of cutting the sound. */
+  startup_policy.stable_ms=fm1_ms;startup_quiet_seen=0;storage_finish(FMER_STORE_OK);return 0;
+ }
+ return 1;
+}
+static void startup_service(void)
+{
+ uint32_t f,safe;
+ fmer_startup_observe(&startup_policy,native_live_generation,midi_generation,fm1_ms);
+ if((uint32_t)(fm1_ms-startup_last_check)<25u)return;
+ startup_last_check=fm1_ms;startup_wait_mask=startup_waiting();
+ if(!startup_policy.dirty || startup_wait_mask){startup_quiet_seen=0;return;}
+ f=irq_save();safe=(uint32_t)startup_pause_safe();irq_restore(f);
+ if(!safe){startup_quiet_seen=0;startup_wait_mask|=64u;return;}
+ if(!startup_quiet_seen){startup_quiet_since=fm1_ms;startup_quiet_seen=1;}
+ if((uint32_t)(fm1_ms-startup_quiet_since)<1000u){startup_wait_mask|=64u;return;}
+ if(fmer_startup_due(&startup_policy,fm1_ms,1u))storage_request(13u,0u);
+}
+static void startup_reply(void)
+{
+ uint8_t response[256];char *p=reply_begin(response,40);uint32_t i;
+ uint32_t v[]={1u,startup_policy.loaded,startup_policy.load_result,startup_policy.dirty,startup_policy.last_result,
+  startup_policy.saved_count,startup_wait_mask,(uint32_t)onboard_store.slot[FMER_STARTUP_SLOT].generation,
+  (uint32_t)(onboard_store.slot[FMER_STARTUP_SLOT].generation>>32),startup_policy.seen_generation,
+  startup_policy.seen_midi,startup_policy.stable_ms,startup_policy.last_attempt};
+ for(i=0;i<sizeof v/sizeof v[0];i++){if(i)*p++=' ';p=decimal(p,v[i]);}reply_end(response,p);
 }
 #endif

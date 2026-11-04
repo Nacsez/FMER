@@ -215,7 +215,7 @@ class HelpTests(unittest.TestCase):
     def test_complete_canonical_coverage_and_all_local_links(self):
         files=help_builder.build();coverage=json.loads(files['coverage.json'])
         self.assertEqual({p['id'] for p in coverage['parameters']},set(range(198)))
-        self.assertEqual(coverage['panel_pages'],45)  # 731 adds the explicit USB link page.
+        self.assertEqual(coverage['panel_pages'],46)  # 736 adds an explicit Bluetooth connection page.
         for name,content in files.items():
             if not name.endswith('.htm'):continue
             for href in re.findall(r'href=[\"\']([^\"\']+)',content):

@@ -47,6 +47,7 @@ typedef struct {
     uint32_t preset_id, sound_dirty, save_state, saved_generation, live_generation;
     const char *patch_name, *candidate_name;
     uint32_t storage_ready, storage_result, storage_slot, storage_valid_slots;
+    uint32_t startup_status; /* 0 none, 1 saved, 2 pending, 3 waiting, 4 failed */
     uint32_t user_slot_present, store_busy, storage_action; /* 0none,1save,2load */
     const char *user_slot_name;
 } fmer_ui_state_t;
@@ -115,6 +116,8 @@ static char *fmer_ui_signed(char *p, int32_t value)
     *p++=value<0?'-':'+';
     return fmer_ui_number(p,value<0?0u-(uint32_t)value:(uint32_t)value);
 }
+static char *fmer_ui_hex4(char *p,uint32_t value)
+{static const char hex[]="0123456789ABCDEF";uint32_t i;for(i=0;i<4u;i++)*p++=hex[(value>>(12u-4u*i))&15u];*p=0;return p;}
 
 /* Q10 log2 for positive control values, using bounded32-bit arithmetic.
  * Cutoff position is perceptual; the displayed/persisted Hz stay exact. */
@@ -319,6 +322,63 @@ static void fmer_ui_describe(uint32_t row,const fmer_ui_state_t *s,fmer_ui_row_t
         }
         return;
     }
+    if(family==FMER_PANEL_GLO && page==FMER_GLO_BLUETOOTH && row>=1u){
+        const fmer_panel_ble_t *b=&panel->bluetooth;
+        static const char *const modes[]={"OFF","DISCOVERABLE","FIND UNIT"};
+        static const char *const states[]={"RADIO OFF","DISCOVERABLE","FINDING UNITS","UNITS FOUND","CONNECTING","MIDI READY","DISCONNECTED","RADIO FAILED","DISCONNECTING"};
+        static const char *const errors[]={"","RADIO NOT READY","NO UNITS FOUND","LIST CHANGED","TIMED OUT","MIDI NOT READY","LINK LOST","RADIO BUSY","OFF AFTER SAVE"};
+        static const char *const clocks[]={"INTERNAL","USB","TRS","BLUETOOTH"};
+        static const char *const sends[]={"OFF","KEYS","ARP/SEQ","AUTO"};
+        uint32_t action=fmer_panel_ble_action(panel);
+        r->color=FMER_UI_INK;
+        if(row==1u){fmer_ui_text(r->first,"BLUETOOTH MIDI");return;}
+        if(!b->available){
+            if(row==2u){fmer_ui_text(r->first,b->error==FMER_BT_ERROR_STARTUP?"RADIO NOT READY":"NOT IN THIS BUILD");r->color=FMER_UI_PINK;}
+            if(row==3u)fmer_ui_text(r->first,b->error==FMER_BT_ERROR_STARTUP?"RESTART TO RETRY":"USE USB / TRS MIDI");
+            if(row==4u)fmer_ui_text(r->first,"NO BLUETOOTH AUDIO");
+            if(row==7u){p=fmer_ui_text(r->first,"3 CLOCK ");fmer_ui_text(p,clocks[panel->midi.value[FMER_MIDI_CLOCK_SOURCE]&3u]);r->highlight=b->focus==2u;}
+            if(row==8u){p=fmer_ui_text(r->first,"4 SEND ");fmer_ui_text(p,sends[panel->midi.value[FMER_MIDI_ROUTE]&3u]);r->highlight=b->focus==3u;}
+            if(row==9u)fmer_ui_text(r->first,"GLO PAGE HOME BACK");
+            return;
+        }
+        if(row==2u){fmer_ui_text(r->first,b->error<9u && b->error?errors[b->error]:states[b->state<9u?b->state:7u]);r->color=b->error?FMER_UI_PINK:b->state==FMER_BT_STATE_READY?FMER_UI_GREEN:FMER_UI_INK;}
+        if(row==3u){p=fmer_ui_text(r->first,"THIS UNIT ");fmer_ui_hex4(p,b->own_suffix);}
+        if(row==4u){
+            if(b->error==FMER_BT_ERROR_LIST_CHANGED)fmer_ui_text(r->first,"TURN 2 TO RESELECT");
+            else if(b->peer_valid){fmer_ui_text(r->first,b->peer_name[0]?b->peer_name:"BLE MIDI UNIT");r->highlight=b->focus==1u;r->color=FMER_UI_GREEN;}
+            else fmer_ui_text(r->first,b->state==FMER_BT_STATE_READY?"MIDI BOTH WAYS":b->active_mode==FMER_BT_DISCOVERABLE?"FIND ON OTHER FMER":b->state==FMER_BT_STATE_SEARCHING?"SELECT WHEN FOUND":"NO BLUETOOTH AUDIO");
+        }
+        if(row==5u){p=fmer_ui_text(r->first,"1 ");fmer_ui_text(p,modes[b->mode<3u?b->mode:0u]);r->highlight=b->focus==0u;}
+        if(row==6u){
+            if(b->mode==FMER_BT_FIND){
+                p=fmer_ui_text(r->first,"2 UNIT ");p=fmer_ui_number(p,b->peer_valid?b->peer_row+1u:0u);p=fmer_ui_text(p,"/");p=fmer_ui_number(p,b->count);
+                if(b->peer_valid){p=fmer_ui_text(p," ");fmer_ui_hex4(p,(uint32_t)b->peer_address[1]<<8|b->peer_address[0]);}
+                r->highlight=b->focus==1u;
+            }else fmer_ui_text(r->first,"MIDI ONLY");
+        }
+        if(row==7u){p=fmer_ui_text(r->first,"3 CLOCK ");fmer_ui_text(p,clocks[panel->midi.value[FMER_MIDI_CLOCK_SOURCE]&3u]);r->highlight=b->focus==2u;}
+        if(row==8u){p=fmer_ui_text(r->first,"4 SEND ");fmer_ui_text(p,sends[panel->midi.value[FMER_MIDI_ROUTE]&3u]);r->highlight=b->focus==3u;}
+        if(row==9u){
+            fmer_ui_text(r->first,action==FMER_BT_REQUEST_CONNECT?"SEL CONNECT":action==FMER_BT_REQUEST_DISCONNECT?(b->state==FMER_BT_STATE_CONNECTING?"SEL CANCEL":"SEL DISCONNECT"):
+                action==FMER_BT_REQUEST_OFF?"SEL TURN OFF":action==FMER_BT_REQUEST_DISCOVERABLE?"SEL DISCOVERABLE":action==FMER_BT_REQUEST_FIND?"SEL FIND UNITS":b->error==FMER_BT_ERROR_LIST_CHANGED?"SELECT UNIT AGAIN":
+                b->state==FMER_BT_STATE_OFF?"1 MODE THEN SEL":b->state==FMER_BT_STATE_DISCONNECTING?"PLEASE WAIT":"WAIT / 1 OFF");
+            r->color=FMER_UI_PINK;r->highlight=action!=FMER_BT_REQUEST_NONE;
+        }
+        return;
+    }
+    if(!popup && family==FMER_PANEL_GLO && page==FMER_GLO_INFO && row>=2u && !s->audio_paused && !s->init_failed) {
+        if(row==2){p=fmer_ui_text(r->first,"MAX US ");fmer_ui_number(p,fmer_ui.render_us);}
+        if(row==3){p=fmer_ui_text(r->first,"OVERRUN ");fmer_ui_number(p,fmer_ui.overruns);}
+        if(row==4){p=fmer_ui_text(r->first,"EST BATTERY ");if(s->battery_valid && s->battery_percent<=100u){p=fmer_ui_number(p,s->battery_percent);fmer_ui_text(p,"%");}else fmer_ui_text(p,"--%");}
+        if(row==5){
+            p=fmer_ui_text(r->first,"ADC ");
+            p=s->battery_valid?fmer_ui_number(p,s->battery_raw):fmer_ui_text(p,"--");
+            p=fmer_ui_text(p," FW ");fmer_ui_number(p,s->build);
+        }
+        if(row==6){static const char *const status[]={"STARTUP NONE","STARTUP SAVED","STARTUP PENDING","STARTUP WAIT","STARTUP FAILED"};
+            fmer_ui_text(r->first,status[s->startup_status<=4u?s->startup_status:4u]);r->color=s->startup_status==4u?FMER_UI_PINK:FMER_UI_MUTED;}
+        return;
+    }
     if(family==FMER_PANEL_GLO && page==FMER_GLO_USB_LINK && row>=2u) {
         static const char *const roles[]={"PC / NORMAL","LINK MASTER","LINK RECEIVER"};
         static const char *const sends[]={"CLOCK","NOTES","CLOCK + NOTES"};
@@ -358,7 +418,7 @@ static void fmer_ui_describe(uint32_t row,const fmer_ui_state_t *s,fmer_ui_row_t
     }
     if(family==FMER_PANEL_GLO && page>=FMER_GLO_OUTPUT && page<=FMER_GLO_CLOCK && row>=2u) {
         static const char *const routes[]={"OFF","KEYS","ARP/SEQ","AUTO"};
-        static const char *const clocks[]={"OWN BPM","USB IN","TRS IN"};
+        static const char *const clocks[]={"OWN BPM","USB CLOCK","TRS CLOCK","BLE CLOCK"};
         uint32_t id=7u,v;r->scale=2;
         if(row==2)fmer_ui_text(r->first,"SEL SAVE SETUP");
         if(row==3)fmer_ui_text(r->first,page==FMER_GLO_OUTPUT?
@@ -391,7 +451,7 @@ static void fmer_ui_describe(uint32_t row,const fmer_ui_state_t *s,fmer_ui_row_t
         return;
     }
         if(family==FMER_PANEL_GLO && page==FMER_GLO_LEGEND && row>=2u) {
-        static const char *const lines[]={"EST CHARGE","USB MIDI","USB AUDIO","OWN CLOCK","USB CLOCK","TRS CLOCK","PLAY / STOP","FOUR TRACKS"};
+        static const char *const lines[]={"EST CHARGE","USB MIDI","USB AUDIO","OWN CLOCK","USB CLOCK","TRS/BLE CLK","PLAY / STOP","FOUR TRACKS"};
         fmer_ui_text(r->first,lines[row-2u]);r->scale=2;r->color=FMER_UI_INK;
         r->bar=14;r->scope[0]=(uint8_t)(row-2u);return;
     }
@@ -485,7 +545,7 @@ static void fmer_ui_describe(uint32_t row,const fmer_ui_state_t *s,fmer_ui_row_t
             p=fmer_ui_text(p," ");p=fmer_ui_number(p,page+1u);fmer_ui_text(p,"/2");
             r->color=c->value[FMER_ARP_ENABLE]?FMER_UI_GREEN:FMER_UI_PINK;return;
         }
-        if(fmer_panel_pages(family,engine)>1u) {p=fmer_ui_text(p," ");p=fmer_ui_number(p,page+1u);p=fmer_ui_text(p,"/");fmer_ui_number(p,fmer_panel_pages(family,engine));}
+        if(fmer_panel_pages(family,engine)>1u) {p=fmer_ui_text(p," ");p=fmer_ui_number(p,fmer_panel_page_ordinal(family,page));p=fmer_ui_text(p,"/");fmer_ui_number(p,fmer_panel_pages(family,engine));}
         r->color=FMER_UI_INK;return;
     }
     if(s->init_failed || s->audio_paused) {
@@ -595,16 +655,6 @@ static void fmer_ui_describe(uint32_t row,const fmer_ui_state_t *s,fmer_ui_row_t
         if(row==5)fmer_ui_text(r->first,s->store_busy?(s->storage_action==action?"RESETTING WAIT":"STORE BUSY WAIT"):panel->reset_armed?"SEL CONFIRM RESET":s->storage_action==action?(s->storage_result?"RESET FAILED":"RESET COMPLETE"):"1 ACTION  SEL ARM");
         return;
     }
-    if(!popup && family==FMER_PANEL_GLO && page==FMER_GLO_INFO) {
-        if(row==2){p=fmer_ui_text(r->first,"MAX US ");fmer_ui_number(p,fmer_ui.render_us);}
-        if(row==3){p=fmer_ui_text(r->first,"OVERRUN ");fmer_ui_number(p,fmer_ui.overruns);}
-        if(row==4){p=fmer_ui_text(r->first,"EST BATTERY ");if(s->battery_valid && s->battery_percent<=100u){p=fmer_ui_number(p,s->battery_percent);fmer_ui_text(p,"%");}else fmer_ui_text(p,"--%");}
-        if(row==5){
-            p=fmer_ui_text(r->first,"ADC ");
-            p=s->battery_valid?fmer_ui_number(p,s->battery_raw):fmer_ui_text(p,"--");
-            p=fmer_ui_text(p," FW ");fmer_ui_number(p,s->build);
-        }return;
-    }
     if(family==FMER_PANEL_GLO && page==FMER_GLO_GLIDE) {
         if(row==2)fmer_ui_text(r->first,"MONO GLIDE");
         if(row==3)fmer_ui_text(r->first,c->value[FMER_SEQ_MODE]?"4 MONO PARTS":c->value[FMER_GLIDE_MODE]?"GLIDE: AUTO MONO":"GLIDE OFF: POLY OK");
@@ -618,9 +668,18 @@ static void fmer_ui_describe(uint32_t row,const fmer_ui_state_t *s,fmer_ui_row_t
     if(family==FMER_PANEL_FX) {
         if(row>=2u && row<=4u){r->bar=2;r->scope_row=(uint8_t)(row-2u);r->maximum=72;memcpy(r->scope,fmer_ui.scope,sizeof r->scope);}
         if(row==5u){
-            if(page==1u){uint32_t ph=panel->focused_id==FMER_PHASER,profile=(panel->modulation>>(ph*8u))&3u;
+            if(page==1u && panel->focused_id==FMER_DRIVE)fmer_ui_text(r->first,"DRIVE: SATURATION");
+            else if(page==1u && panel->focused_id==FMER_LFO_ENABLE)fmer_ui_text(r->first,"LFO: EDIT WITH LFO");
+            else if(page==1u){uint32_t ph=panel->focused_id==FMER_PHASER,profile=(panel->modulation>>(ph*8u))&3u;
                 p=fmer_ui_text(r->first,ph?"PH ":"CH ");p=fmer_ui_text(p,fmer_modulation_name(ph,profile));p=fmer_ui_text(p," ");fmer_ui_number(p,profile+1u);}
-            else if(page==2u){uint32_t ms=c->value[FMER_DELAY_SYNC] && s->pattern?s->pattern->delay_ms:c->value[FMER_DELAY_MS];p=fmer_ui_text(r->first,"ALG SYNC ");p=fmer_ui_number(p,ms);p=fmer_ui_text(p,"MS");if(ms>=1000u)fmer_ui_text(p," MAX");}
+            else if(panel->focus_active || page==2u){
+                uint32_t id=panel->focused_id;
+                if(id==FMER_REVERB || id==FMER_REVERB_DECAY || id==FMER_REVERB_MODEL){p=fmer_ui_text(r->first,"ALG RV ");fmer_ui_parameter(p,FMER_REVERB_MODEL,c->value[FMER_REVERB_MODEL],1);}
+                else if(page==2u || id==FMER_DELAY || id==FMER_DELAY_MS || id==FMER_FEEDBACK || id==FMER_DELAY_MODEL || id==FMER_DELAY_SYNC){
+                    p=fmer_ui_text(r->first,panel->fine_adjust?"SEL+ALG ":"ALG DL ");
+                    fmer_ui_parameter(p,panel->fine_adjust?FMER_DELAY_SYNC:FMER_DELAY_MODEL,c->value[panel->fine_adjust?FMER_DELAY_SYNC:FMER_DELAY_MODEL],1);
+                }else{p=fmer_ui_text(r->first,"ALG FILTER ");fmer_ui_parameter(p,FMER_FILTER_TYPE,c->value[FMER_FILTER_TYPE],1);}
+            }
             else{r->bar=8;memcpy(r->scope,fmer_ui.fx_activity,6);}
         }return;
     }
@@ -794,7 +853,7 @@ static void fmer_ui_usb_icon(uint32_t x,uint32_t audio) {
 }
 static void fmer_ui_clock_icon(uint32_t x,uint32_t source,uint32_t beat) {
     fmer_ui_rect(x,6,10,12,beat?(source?FMER_UI_PINK:FMER_UI_GREEN):FMER_UI_PANEL);
-    fmer_ui_grid_text(0,x+2,8,source==2u?"T":source?"U":"I",FMER_UI_INK,1);
+    fmer_ui_grid_text(0,x+2,8,source==3u?"B":source==2u?"T":source?"U":"I",FMER_UI_INK,1);
 }
 static void fmer_ui_play_icon(uint32_t x,uint32_t running) {
     uint32_t i;if(running==1u)for(i=0;i<9u;i++)fmer_ui_rect(x+i,6+i/2,1,12-i,FMER_UI_GREEN);
@@ -851,7 +910,8 @@ static void fmer_ui_render(const fmer_ui_row_t *r)
         uint32_t kind=r->scope[0];
         if(kind==0)fmer_ui_battery_icon(8,"65%",FMER_UI_INK);
         else if(kind<3u)fmer_ui_usb_icon(26,kind==2u);
-        else if(kind<6u)fmer_ui_clock_icon(26,kind-3u,1);
+        else if(kind==5u){fmer_ui_clock_icon(16,2,1);fmer_ui_clock_icon(38,3,1);}
+        else if(kind<5u)fmer_ui_clock_icon(26,kind-3u,1);
         else if(kind==6u){fmer_ui_play_icon(16,1);fmer_ui_play_icon(38,0);}
         else fmer_ui_grid_text(0,20,5,"4T",FMER_UI_GREEN,2);
         fmer_ui_grid_text(0,76,5,r->first,FMER_UI_INK,2);

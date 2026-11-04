@@ -70,6 +70,28 @@ class TransferTests(unittest.TestCase):
         self.assertEqual([r['slot'] for r in result['completed']],[0])
         self.assertEqual(client.push_slot.call_count,2);client.restore.assert_called_once()
 
+    def test_exact_manifest_is_durable_before_first_write_and_independent_of_source(self):
+        client=Mock();journal=Mock();events=[]
+        result=dict(backup=dict(payload=dict(live=self.rows[0]['entry']['native'])),backup_path='saved.json')
+        journal.record.side_effect=lambda event,**data:events.append((event,deepcopy(data)))
+        def write(*args):
+            self.assertEqual(events[0][0],'library_transfer_manifest')
+            self.assertEqual(events[0][1]['manifest']['rows'],self.rows)
+            self.assertEqual(result['deployment_manifest']['rows'],self.rows)
+        client.push_slot.side_effect=write
+        transfer.deploy(client,self.rows,Path('unused'),Mock(),journal,result)
+        self.assertEqual(result['deployment_manifest']['sha256'],transfer.plan(self.rows)['sha256'])
+        original=deepcopy(result['deployment_manifest']['rows'])
+        self.rows[0]['entry']['name']='changed later'
+        self.assertEqual(result['deployment_manifest']['rows'],original)
+
+    def test_unwritable_manifest_prevents_every_device_write(self):
+        client=Mock();journal=Mock();journal.record.side_effect=OSError('disk full')
+        result=dict(backup=dict(payload=dict(live=self.rows[0]['entry']['native'])),backup_path='saved.json')
+        with self.assertRaisesRegex(OSError,'disk full'):
+            transfer.deploy(client,self.rows,Path('unused'),Mock(),journal,result)
+        client.push_slot.assert_not_called();client.push_project.assert_not_called();client.restore.assert_not_called()
+
     def test_sounds_written_before_project_and_restore_failure_is_not_success(self):
         rows=[dict(kind='project',slot=0,entry=fixture()),*self.rows]
         client=Mock();calls=[]

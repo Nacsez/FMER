@@ -1,0 +1,115 @@
+{
+  "schema": 1,
+  "repository": "https://github.com/jvitkauskas/m-bootloader",
+  "commit": "64b74d009e6d21fe85ca60754b7c01d438214804",
+  "license": "MIT",
+  "copyright": "2026 Julius Vitkauskas",
+  "scope": "Source-only RAM flash-loader subset; no bootloader replacement, vendor binary, or upstream build script is included",
+  "files": [
+    {
+      "path": "src/core.c",
+      "git_blob": "7e473df3bb828876ba50701f86977ccaf654df6b",
+      "bytes": 32039,
+      "sha256": "7c1d22ed555eb0cdfc6dd8a68a503e022335d7c3efb61db735568c15e593af74",
+      "modified": false
+    },
+    {
+      "path": "src/platform.c",
+      "git_blob": "fb339aa1207b7f6b3638ef79fa3503bf63fd57d4",
+      "bytes": 12695,
+      "sha256": "14d07819b760e62e34e814d62203122beda15e8401367a11b49e4e01a52282e8",
+      "modified": false
+    },
+    {
+      "path": "src/display.c",
+      "git_blob": "b50bd7012faec778f6ed8d77b61172f31a507545",
+      "bytes": 7815,
+      "sha256": "3278d0929d517e9fab15b159fe2cbff5b713e0abb7b557733effea521ce317c9",
+      "modified": false
+    },
+    {
+      "path": "src/runtime.c",
+      "git_blob": "e1a4cdfe359ca97eda79e495ffd1f8c8bd095586",
+      "bytes": 1805,
+      "sha256": "7d6a5900020f29492089de9b66f48e388b98489a35b60ea7f605721b273d7960",
+      "modified": false
+    },
+    {
+      "path": "src/loader.c",
+      "git_blob": "b1ca1f97a4d29468afeec744b56f3d617d1b9d21",
+      "bytes": 7702,
+      "sha256": "dc35a5898eee03c847cc429a9980bb47fa7b927fb65b8e0b618842c0471a17cf",
+      "modified": false
+    },
+    {
+      "path": "src/loader_target.c",
+      "git_blob": "c5b3b0c5205ee9ec84b75a80ca1131b475e81f0f",
+      "bytes": 1495,
+      "sha256": "f0b80d8d5802f0f4361fc247afada98afd7e3081c47a62483c6592f4e1e3f52a",
+      "modified": false
+    },
+    {
+      "path": "include/core.h",
+      "git_blob": "542f8493b4a0babdbbdf3db66ad95216ca0127ed",
+      "bytes": 5542,
+      "sha256": "47a283da59e9a801da408cd71e4ebefc6fb1b570f5868517923a45611e2f8518",
+      "modified": false
+    },
+    {
+      "path": "include/platform.h",
+      "git_blob": "8932fad862233308e64408165b131d3e6ed857a1",
+      "bytes": 2157,
+      "sha256": "e13ec6a2a8bc836bbdd95c11a391cbfa34ae307eccc23cf1318d49d8e6e680fc",
+      "modified": false
+    },
+    {
+      "path": "include/display.h",
+      "git_blob": "7ad33fa5da8f44e33f289246f749e775cb763038",
+      "bytes": 480,
+      "sha256": "a5336337495dbf62cee59e2bd489177d94155287c9a47d943df41d9cf0f88f3e",
+      "modified": false
+    },
+    {
+      "path": "include/loader.h",
+      "git_blob": "50f772a4a83e5e4e140e26a499e7568b1ba78fa0",
+      "bytes": 938,
+      "sha256": "6b275da4a2274c66b590faafd32c3c293bb1c7a19abe27869a70bd713a048664",
+      "modified": false
+    },
+    {
+      "path": "include/string.h",
+      "git_blob": "c912c81ace451007a66e0859bab9de33965f8b21",
+      "bytes": 303,
+      "sha256": "307a765aab27a4ec225275d9169ac7c5d29b4b38a2b4491eb1f402c2993b78ac",
+      "modified": false
+    },
+    {
+      "path": "tools/target.ld.S",
+      "git_blob": "6ef6714f36afb3f1737bb0a075ae7771c05114c1",
+      "bytes": 1142,
+      "sha256": "ac900057bc928d102fc27aadaf188a0fd74993ee4b9780ba14d249c1c4785a35",
+      "modified": false
+    },
+    {
+      "path": "tests/core_test.c",
+      "git_blob": "dcb01ceb7ddb6d620b4d1d03c3bea71127a9de5e",
+      "bytes": 30720,
+      "sha256": "fcd972dc132b8b2e4d1480b38c7adbbb2c5340f058c6d229d6ff067297094ad5",
+      "modified": false
+    },
+    {
+      "path": "tests/loader_test.c",
+      "git_blob": "edfa3745cddb2ba24ef0617137e66fa24284aff6",
+      "bytes": 22277,
+      "sha256": "28c78e35ef836fef2d82158264d8ef69a1102726e1c4188c32ab0d6270cdf590",
+      "modified": false
+    },
+    {
+      "path": "LICENSE",
+      "git_blob": "f887cce0d4623c4056db0e9927066085e51fc0a5",
+      "bytes": 1074,
+      "sha256": "6657fd9d14b94d7dbecc5a08d17453890a38d57f20916c3812d062073c3b28b5",
+      "modified": false
+    }
+  ]
+}

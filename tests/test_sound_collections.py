@@ -28,11 +28,13 @@ class SoundCollections(unittest.TestCase):
 
     def test_catalog_coverage_and_balanced_default(self):
         profiles=sounds.collections(self.rows)
-        self.assertEqual([len(p['patch_ids']) for p in profiles],[64]*4)
-        self.assertEqual(len(set.union(*(set(p['patch_ids']) for p in profiles))),192)
+        self.assertEqual([len(p['patch_ids']) for p in profiles],[64]*5)
+        self.assertEqual(len(set.union(*(set(p['patch_ids']) for p in profiles))),224)
         self.assertEqual(sum(x.startswith('fm_') for x in profiles[0]['patch_ids']),36)
         lookup={r['id']:r for r in self.rows}
-        self.assertEqual(sum(lookup[x]['group']=='percussion' for x in profiles[1]['patch_ids']),48)
+        drums=next(p for p in profiles if p['id']=='B')
+        self.assertEqual(sum(lookup[x]['group']=='percussion' for x in drums['patch_ids']),64)
+        self.assertEqual([p['title'] for p in profiles],['Balanced','Leads and Bass','Pads and Ambient','Drums and Percussion','Arps and Textures'])
 
     def test_included_profiles_group_like_sounds_without_losing_favorites(self):
         profiles=sounds.collections(self.rows);lookup={r['id']:r for r in self.rows}
@@ -58,7 +60,7 @@ class SoundCollections(unittest.TestCase):
             self.assertEqual(state['vced'][145:],list(row['name'].ljust(10).encode('ascii')))
             state['vced'][145:]=[32]*10
             fingerprints.add(bank.native.encode(state))
-        self.assertEqual(len(fingerprints),192)
+        self.assertEqual(len(fingerprints),224)
         self.assertEqual(self.template,original)
 
     def test_original_fm_uses_broad_valid_routings(self):
@@ -73,7 +75,7 @@ class SoundCollections(unittest.TestCase):
             state=catalog.dispatch(dict(action='import',revision=0,backup=seed))
             before=copy.deepcopy(state['slots'])
             imported=catalog.dispatch(dict(action='import',revision=state['revision'],backup=sounds.catalog(self.rows,self.entries,sounds.VERSION)))
-            self.assertEqual(len(imported['slots']),193)
+            self.assertEqual(len(imported['slots']),225)
             self.assertEqual(imported['slots'][:1],before)
             restored=catalog.dispatch(dict(action='undo',revision=imported['revision']))
             self.assertEqual(restored['slots'],before)

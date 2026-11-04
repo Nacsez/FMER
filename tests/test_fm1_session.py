@@ -21,6 +21,40 @@ def trace(*, newest=1, oldest=1, uptime=100, events=None):
     return frame(5, [1, uptime, newest, oldest, len(events), *(x for row in events for x in row)])
 
 
+class StartupContractTests(unittest.TestCase):
+    def test_strict_readonly_startup_contract(self):
+        values=[1,1,0,1,0,5,48,0xffffffff,2,88,3,10000,0xffffffff]
+        parsed=capture.parse_startup_status(frame(40,values))
+        self.assertEqual(parsed['generation'],0x2ffffffff)
+        self.assertEqual(parsed['waiting'],['bluetooth_active','host_inspection'])
+        self.assertEqual(capture.startup_status_request(),capture.PREFIX+bytes([40,247]))
+        bad=[values[:-1],values+[0]]
+        for index,value in ((0,2),(1,2),(2,10),(3,2),(4,13),(6,128),(7,-1),(12,0x100000000)):
+            row=values.copy();row[index]=value;bad.append(row)
+        for row in bad:
+            with self.subTest(row=row),self.assertRaises(ValueError):capture.parse_startup_status(frame(40,row))
+        for raw in (frame(39,values),frame(40,values)[:-1],frame(40,values).replace(b' 5 ',b' 05 ')):
+            with self.assertRaises(ValueError):capture.parse_startup_status(raw)
+
+    def test_auto_checkpoint_trace_is_readable_not_a_write_capability(self):
+        raw=trace(events=[(1,80,11,0,0,13)])
+        self.assertEqual(capture.parse_trace(raw,maximum_storage_action=13,allow_native_timing=True)['events'][0]['action'],'startup_checkpoint')
+        with self.assertRaises(ValueError):capture.parse_trace(raw,maximum_storage_action=12)
+        with self.assertRaises(ValueError):capture.parse_trace(trace(events=[(1,80,11,0,0,14)]),maximum_storage_action=13)
+
+    def test_optional_probe_handles_old736_without_guessing(self):
+        journal=MemoryJournal();session=Mock();session.read.return_value=None
+        telemetry=capture.StartupTelemetry(journal)
+        self.assertIsNone(telemetry.poll(session,0));self.assertIsNone(telemetry.poll(session,10))
+        session._send.assert_called_once_with(capture.startup_status_request(),'recorder_startup_status')
+        self.assertEqual(journal.events[0]['event'],'startup_telemetry_unavailable')
+        session=Mock();session.read.return_value=frame(40,[1,0,1,0,0,0,0,0,0,0,0,0,0])
+        telemetry=capture.StartupTelemetry(journal);telemetry.poll(session,0)
+        self.assertEqual(journal.events[-1]['event'],'startup_status')
+        session.read.return_value=None
+        with self.assertRaises(capture.Disconnected):telemetry.poll(session,6)
+
+
 class MemoryJournal:
     def __init__(self):
         self.events = []
@@ -86,15 +120,15 @@ class FakeSession:
             return frame(13, [2 if self.identity in capture.ONBOARD_IDENTITIES else 1,7,0,0,0,0,0,0,0])
         if packet[6] == 21:
             if self.identity in capture.PROJECT_IDENTITIES:
-                return frame(21,[4 if self.identity in (capture.DEFAULTS_IDENTITY,capture.SONG_IDENTITY,capture.LINK_IDENTITY,capture.REFINEMENT_IDENTITY,capture.NAVIGATION_IDENTITY,capture.POLYPHONY_IDENTITY) else 3,1,0,0,0,0,0,0,0,65535,0,0,73,0,0,0x7944953e,0,4000 if self.identity in (capture.SONG_IDENTITY,capture.LINK_IDENTITY,capture.REFINEMENT_IDENTITY,capture.NAVIGATION_IDENTITY,capture.POLYPHONY_IDENTITY) else 3728,3,65535,0,16]+([0] if self.identity in (capture.DEFAULTS_IDENTITY,capture.SONG_IDENTITY,capture.LINK_IDENTITY,capture.REFINEMENT_IDENTITY,capture.NAVIGATION_IDENTITY,capture.POLYPHONY_IDENTITY) else []))
+                return frame(21,[4 if self.identity in (capture.DEFAULTS_IDENTITY,capture.SONG_IDENTITY,capture.LINK_IDENTITY,capture.REFINEMENT_IDENTITY,capture.NAVIGATION_IDENTITY,capture.POLYPHONY_IDENTITY,capture.STABILITY_IDENTITY) else 3,1,0,0,0,0,0,0,0,65535,0,0,73,0,0,0x7944953e,0,4000 if self.identity in (capture.SONG_IDENTITY,capture.LINK_IDENTITY,capture.REFINEMENT_IDENTITY,capture.NAVIGATION_IDENTITY,capture.POLYPHONY_IDENTITY,capture.STABILITY_IDENTITY) else 3728,3,65535,0,16]+([0] if self.identity in (capture.DEFAULTS_IDENTITY,capture.SONG_IDENTITY,capture.LINK_IDENTITY,capture.REFINEMENT_IDENTITY,capture.NAVIGATION_IDENTITY,capture.POLYPHONY_IDENTITY,capture.STABILITY_IDENTITY) else []))
             return frame(21,[2 if self.identity in (capture.BANK_IDENTITY,*capture.MIDI_IDENTITIES) else 1,1,0,0,0,0,0,0,0,65535,0,0,73,0,0,0x7944953e,0,2176])
-        if packet[6]==27 and self.identity in ('FM-1_715','FM-1_716','FM-1_717','FM-1_718','FM-1_719','FM-1_720','FM-1_721','FM-1_722','FM-1_723','FM-1_724','FM-1_725','FM-1_726','FM-1_727','FM-1_728','FM-1_729','FM-1_730','FM-1_731','FM-1_733','FM-1_734','FM-1_735'):
+        if packet[6]==27 and self.identity in ('FM-1_715','FM-1_716','FM-1_717','FM-1_718','FM-1_719','FM-1_720','FM-1_721','FM-1_722','FM-1_723','FM-1_724','FM-1_725','FM-1_726','FM-1_727','FM-1_728','FM-1_729','FM-1_730','FM-1_731','FM-1_733','FM-1_734','FM-1_735','FM-1_736'):
             return frame(27,[1,0,0,0,0,0,0])
         if packet[6]==25:
             return frame(25,[1,1,1,1,0,0,1,0,0,1,0,0,0,0,0,0,0,0,0,919,0,0,0,0,1,0])
         if packet[6]==31 and self.identity in (capture.PERFORMANCE_IDENTITY,*capture.SYNC_IDENTITIES):
             return frame(31,[1,100,1,1,1,1,1,64,*([0]*12)])
-        if packet[6]==33 and self.identity in (capture.LINK_IDENTITY,capture.REFINEMENT_IDENTITY,capture.NAVIGATION_IDENTITY,capture.POLYPHONY_IDENTITY):
+        if packet[6]==33 and self.identity in (capture.LINK_IDENTITY,capture.REFINEMENT_IDENTITY,capture.NAVIGATION_IDENTITY,capture.POLYPHONY_IDENTITY,capture.STABILITY_IDENTITY):
             return frame(33,[1,*([0]*16)])
         raise AssertionError("Non-read-only request")
 
@@ -854,7 +888,7 @@ class Native708TelemetryTests(unittest.TestCase):
         with patch.object(capture.transport.MidiSession,'_send') as send:
             for identity in (*capture.SUPPORTED_IDENTITIES,'FM-1_732'):
                 session.expected_identity=session.verified_identity=identity
-                if identity in ('FM-1_715','FM-1_716','FM-1_717','FM-1_718','FM-1_719','FM-1_720','FM-1_721','FM-1_722','FM-1_723','FM-1_724','FM-1_725','FM-1_726','FM-1_727','FM-1_728','FM-1_729','FM-1_730','FM-1_731','FM-1_733','FM-1_734','FM-1_735'):
+                if identity in ('FM-1_715','FM-1_716','FM-1_717','FM-1_718','FM-1_719','FM-1_720','FM-1_721','FM-1_722','FM-1_723','FM-1_724','FM-1_725','FM-1_726','FM-1_727','FM-1_728','FM-1_729','FM-1_730','FM-1_731','FM-1_733','FM-1_734','FM-1_735','FM-1_736'):
                     session._send(packet,'read output meter')
                 else:
                     with self.assertRaises(capture.CaptureError):session._send(packet,'unsupported meter')

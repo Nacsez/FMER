@@ -274,6 +274,19 @@ class RomSession:
             import fm1_rom_protocol as protocol
             protocol.validate_bootstrap(bootstrap)
 
+    def _admit_vendor_transfer(self, cdb, data_out, data_in):
+        """The legacy session remains restricted to its immutable vendor reader.
+
+        Source-built helpers use a separately pinned subclass; callers cannot
+        pass a validator or widen this session's command policy at runtime.
+        """
+        import fm1_rom_protocol as protocol
+        kind = protocol.validate_transfer(cdb, data_out=data_out, data_in=data_in)
+        if kind == "write_ram":
+            offset = int.from_bytes(cdb[2:6], "big") - protocol.RAM_BASE
+            if self.bootstrap is None or data_out != self.bootstrap[offset:offset + len(data_out)]:
+                raise BackupError("RAM upload differs from the exact pinned bootstrap bytes")
+
     def __enter__(self):
         if select_candidate([self.candidate]) != self.candidate:
             raise BackupError("Invalid ROM candidate")
@@ -325,12 +338,7 @@ class RomSession:
                 raise BackupError("Vendor command before exact opened-handle inquiry")
             # Protocol constrains opcodes, addresses, sizes and checksum; this
             # transport additionally binds the exact pinned RAM payload.
-            import fm1_rom_protocol as protocol
-            kind = protocol.validate_transfer(cdb, data_out=data_out, data_in=data_in)
-            if kind == "write_ram":
-                offset = int.from_bytes(cdb[2:6], "big") - protocol.RAM_BASE
-                if self.bootstrap is None or data_out != self.bootstrap[offset:offset + len(data_out)]:
-                    raise BackupError("RAM upload differs from the exact pinned bootstrap bytes")
+            self._admit_vendor_transfer(cdb, data_out, data_in)
         length = len(data_out) if data_out is not None else data_in
         if not length or self.alignment_mask is None:
             raise BackupError("Missing transfer data or verified adapter alignment")

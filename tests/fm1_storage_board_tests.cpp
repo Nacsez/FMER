@@ -1,20 +1,23 @@
 // Execute exact board capture/pause/import statements and actual store adapter.
 // Real shared DSP, synthetic NOR/registers/USB, no device I/O.
 #include "../firmware/fm1/dsp_adapter.h"
-#include "../firmware/fm1/bank_store.h"
+#include "../firmware/fm1/startup_store.h"
 #include "../firmware/fm1/panel_model.h"
 #include "../firmware/fm1/trace.h"
+#include "../firmware/fm1/audio_observation.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <array>
 
-static unsigned checks,programs,erases,spi_reads,feeds;
+static unsigned checks,programs,erases,spi_reads,feeds,uac_pauses;
 static bool silent_write;
 static std::array<uint8_t,0x100000> nor;
 static uint32_t fm1_ms,FM1_ALNK_CON0=0x800,previous_start;
 static struct {uint32_t flash_id=0x856014,ready=1,controls_applied=1,in_audio,voice_limit,safe_mode,voices,stolen;} diag;
-static struct {uint32_t notes;} fm1_in;
+static struct {uint32_t notes,buttons;} fm1_in;
+static struct {uint32_t alt,go;} uac;
+static uint32_t link_host;
 static uint32_t controls_generation=1,patch_ready,parameter_ready,audition_pending,transport_read,transport_write,mi_r,mi_w,keys_previous,requested_budget;
 static int32_t q15[256],abuf[512];
 static fmer_panel_t panel_state;
@@ -35,6 +38,7 @@ static uint32_t irq_save(){return 0;}
 static void irq_restore(uint32_t){}
 static void fm1_wdt_feed(){++feeds;}
 static void fm1_audio_stop(){FM1_ALNK_CON0&=~0x800u;}
+static void uac_pause(){++uac_pauses;}
 static void trace_event(uint32_t,uint32_t,int32_t,uint32_t){}
 static void check(bool yes,const char *why)
 {++checks;if(!yes){std::fprintf(stderr,"FAIL %u: %s\n",checks,why);std::exit(1);}}
@@ -67,8 +71,13 @@ static void production_pause()
 }
 static void production_capture()
 {
+ // Match the enclosing audio-half observation context, retaining exact extracted statements.
+ uint32_t work_flags=0;
+ const bool expected_capture=native_capture_request!=native_capture_done;
  native_live_generation=fmer_dsp_state_generation();
 #include "storage_board_capture.inc"
+ check(work_flags==(expected_capture?FMER_AUDIO_OBS_NATIVE:0u),
+       "native observation flag follows an actual pending capture only");
 }
 static void production_import_pause()
 {
@@ -111,7 +120,9 @@ static void fresh_scan_and_save()
  storage_request(1,9);check(storage_slot==5&&storage_job==job,"concurrent SAVE cannot retarget active job");
  const auto writes=programs;storage_service();check(programs==writes&&storage_busy==2,"main cannot write before audio acknowledgement");
  fmer_dsp_midi(0x90,60,100,3);fm1_in.notes=1;
- production_pause();check(storage_audio_paused==1&&!(FM1_ALNK_CON0&0x800)&&!fmer_dsp_active(),"audio owner clears voices and stops DMA");
+ const auto pauses=uac_pauses;production_pause();
+ check(uac_pauses==pauses+1,"persistent save explicitly pauses USB audio before flash work");
+ check(storage_audio_paused==1&&!(FM1_ALNK_CON0&0x800)&&!fmer_dsp_active(),"audio owner clears voices and stops DMA");
  storage_service();check(!storage_busy&&storage_result==0&&storage_has_slot(5),"complete persistent save acknowledged");
  check(FM1_ALNK_CON0&0x800,"DMA restarted after bounded main-loop save");
  check(native_saved_generation==fmer_dsp_state_generation(),"panic-only revision does not falsely mark saved patch edited");
@@ -125,7 +136,8 @@ static void fresh_scan_and_save()
 }
 static void conflict_and_timeout()
 {
- save_until_pause(6);const auto writes=programs;mi_w=mi_r+1;production_pause();
+ save_until_pause(6);const auto writes=programs,pauses=uac_pauses;mi_w=mi_r+1;production_pause();
+ check(uac_pauses==pauses,"stale persistent save does not interrupt USB audio");
  check(storage_audio_paused==2&&(FM1_ALNK_CON0&0x800),"queued MIDI refuses pause without stopping audio");
  storage_service();check(storage_result==11&&!storage_busy&&programs==writes,"stale pause performs no flash mutation");mi_r=mi_w;
  native_live_generation=fmer_dsp_state_generation();storage_request(1,7);const auto cancelled=storage_job;
@@ -161,11 +173,10 @@ static void restore_and_boot()
  // Model a freshly initialized DSP at boot, rather than reusing the last project.
  std::array<uint8_t,FMER_NATIVE_BYTES> fresh{};
  check(fmer_dsp_original_default(0,fresh.data())&&fmer_native_decode(fresh.data(),fresh.size(),&state)==FMER_NATIVE_OK&&fmer_dsp_set_native(&state,fmer_dsp_state_generation()),"fresh standalone project before boot");
- const auto fresh_project=snapshot();expected=saved;
- check(fmer_native_merge_sound_slot(expected.data(),fresh_project.data(),5)!=0,"expected standalone sound boot preserves fresh project defaults");
+ check(!fmer_startup_load(&onboard_bank,&onboard_store,expected.data(),&storage_midi_frozen),"explicit save also committed full startup snapshot");
  const auto writes=programs;storage_boot();
- check(programs==writes&&same_musical(snapshot(),expected)&&panel_state.save_slot==5,"boot restores latest sound with fresh project using reads only");
- fmer_dsp_get_native(&state);check(state.controls.value[FMER_RECORD_MODE]==1&&state.tracks[0].sound==5&&state.patterns[14].pitch[0]==FMER_REST,"sound-only standalone boot keeps OVERDUB and empty pattern16");
+ check(programs==writes&&same_musical(snapshot(),expected)&&panel_state.save_slot==5,"boot restores independent last working snapshot using reads only");
+ check(startup_policy.loaded && !fmer_dsp_active(),"startup snapshot restores stopped without held voices");
 }
 static void project_save_load_and_boot()
 {
@@ -184,9 +195,10 @@ static void project_save_load_and_boot()
  production_import();storage_service();
  check(!storage_busy&&storage_result==0&&same_musical(snapshot(),expected)&&panel_state.save_scope==1,"project load restores complete sixteen-pattern snapshot");
  check(set_cutoff(4321)!=0,"different sound for later instrument save");
- save_until_pause(6);production_pause();storage_service();
+ const auto working=snapshot();save_until_pause(6);production_pause();storage_service();
  const auto writes=programs;storage_boot();
- check(programs==writes&&same_musical(snapshot(),expected)&&panel_state.save_scope==1&&panel_state.save_slot==15,"boot prefers latest saved project over later instrument save");
+ check(programs==writes&&same_musical(snapshot(),working)&&startup_policy.loaded,"startup after later instrument save wins over older saved project");
+ check(fmer_bank_project_load(&onboard_bank,&onboard_store,15,saved.data())==0&&saved==expected,"startup never overwrites named project");
 }
 static void callback_guards_and_failure()
 {
@@ -222,9 +234,45 @@ static void default_bank_and_reset()
  }
  const auto writes=programs;storage_boot();check(storage_count==128&&programs==writes,"reset epochs survive read-only reboot");
 }
+
+static void startup_autosave_integration()
+{
+ nor.fill(0xa5);std::memset(nor.data()+FMER_STORE_LO,255,FMER_STORE_HI-FMER_STORE_LO);
+ fmer_dsp_panic();fm1_in.notes=fm1_in.buttons=0;performance_state={};diag.voices=0;
+ memset(q15,0,sizeof q15);uac={};link_host=0;fm1_ms=1000000;storage_boot();native_live_generation=fmer_dsp_state_generation();
+ controls_generation=diag.controls_applied;mi_r=mi_w;transport_read=transport_write;native_transfer={};
+ startup_service();const auto before=programs;
+ check(set_cutoff(3210),"unsaved startup edit");native_live_generation=fmer_dsp_state_generation();fm1_ms+=25;startup_service();
+ check(startup_policy.dirty&&!storage_busy,"change marks startup pending without immediate write");
+ fm1_ms+=10001;uac.alt=1;startup_service();check(!storage_busy&&(startup_wait_mask&8u)&&programs==before,"USB stream postpones automatic pause");uac.alt=0;
+ fm1_ms+=25;q15[27]=1;startup_service();check(!storage_busy&&(startup_wait_mask&64u),"even low-level sounding tail prevents automatic write");q15[27]=0;
+ fm1_ms+=25;startup_service();fm1_ms+=1000;startup_service();check(storage_busy==1&&storage_action==13,"stable silent checkpoint captures without named-save action");
+ production_capture();native_service();check(storage_busy==2&&storage_pause_request,"autosave capture requests bounded pause");
+ fm1_in.notes=1;production_pause();storage_service();check(programs==before&&!storage_busy,"note arriving at final pause cancels without flash or sound cut");fm1_in.notes=0;
+ check(set_cutoff(3211),"fresh edit after postponed checkpoint");native_live_generation=fmer_dsp_state_generation();fm1_ms+=60001;startup_service();fm1_ms+=10001;startup_service();
+ const auto expected=snapshot();check(storage_busy==1,"safe autosave retries after new edit and cooldown");production_capture();native_service();production_pause();storage_service();
+ check(!storage_busy&&!startup_policy.dirty&&startup_policy.saved_count==1&&startup_policy.have_crc,"automatic checkpoint committed and acknowledged independently");
+ check(onboard_bank.latest_project==FMER_STORE_NO_SLOT&&onboard_bank.latest_slot==FMER_STORE_NO_SLOT&&!storage_project_present,"automatic checkpoint writes no named project/sound");
+ check(set_cutoff(5555),"different volatile setting before boot");const auto writes=programs;storage_boot();
+ check(programs==writes&&startup_policy.loaded&&same_musical(snapshot(),expected),"boot restores unsaved working controls and does not program flash");
+ for(unsigned mode=0;mode<3;mode++){
+  fmer_controls_t c;fmer_dsp_get_controls(&c);c.value[FMER_SEQ_MODE]=mode==1u;c.value[FMER_GLIDE_MODE]=mode==2u;c.value[FMER_VOICE_BUDGET]=mode==2u?1u:6u;
+  check(fmer_dsp_apply_controls(&c),"select deliberate 6V/4T/1V mode");
+  const auto wanted=snapshot();save_until_pause(0,6);production_pause();storage_service();
+  check(!storage_result,"explicit profile checkpoints exact working mode");
+  check(fmer_dsp_transport(FMER_TRANSPORT_PLAY),"play before simulated restart");
+  storage_boot();fmer_dsp_performance(&performance_state);
+  check(startup_policy.loaded&&same_musical(snapshot(),wanted)&&!performance_state.running&&!fmer_dsp_active(),"all three modes/working patches recall exactly with transport stopped");
+ }
+ // Runtime-generation-only movement must not rewrite equivalent musical bytes.
+ const auto final_writes=programs;native_live_generation=fmer_dsp_state_generation();startup_service();fm1_ms+=60001;native_live_generation++;startup_service();fm1_ms+=10001;startup_service();fm1_ms+=1000;startup_service();
+ production_capture();native_service();check(programs==final_writes&&!storage_busy,"transfer-only generation never causes redundant flash");
+}
+
 int main()
 {
  check(fmer_dsp_init()!=0,"real shared DSP initializes");
+ production_capture(); // No pending request must not claim native snapshot work.
  fresh_scan_and_save();conflict_and_timeout();restore_and_boot();callback_guards_and_failure();project_save_load_and_boot();default_bank_and_reset();
  midi_requested={{3,4,1,1,0,1,0,0}};panel_state.midi=midi_requested;
  fmer_dsp_set_midi_settings(&midi_requested);native_live_generation=fmer_dsp_state_generation();
@@ -250,5 +298,6 @@ int main()
  check(!storage_busy && !storage_result && onboard_bank.fx_default==0 && fmer_dsp_fx_order()==0,"original FX reset applies and persists rank zero");
  auto reset_expected=before_default_reset;fmer_native_wr16(reset_expected.data()+FMER_NATIVE_PADDING+32,0);fmer_native_wr32(reset_expected.data()+28,fmer_native_crc(reset_expected.data()));
  check(same_musical(snapshot(),reset_expected) && !std::memcmp(&onboard_bank.midi,&midi_before_default_reset,sizeof midi_before_default_reset),"routing reset preserves every other working value and MIDI setup");
+ startup_autosave_integration();
  std::printf("PASS %u storage board integration checks; exact production capture/pause/import and adapter; real DSP, synthetic NOR only\n",checks);return 0;
 }

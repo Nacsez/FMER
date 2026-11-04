@@ -1,0 +1,27 @@
+/* SPDX-License-Identifier: GPL-3.0-only; actual board helpers inserted by test_ble_own.py. */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <assert.h>
+static uint32_t rf_power_probe_values[4],rf_power_probe_ready,rf_power_probe_timeouts,rf_power_probe_failed,fm1_p33_timeouts;
+static struct {uint32_t frame_probe[64];} fm1_ble_bc;
+static uint8_t registers[16];static unsigned addresses[40],values[40],writes,reads,delays,fail_read,stall_address,jump_address,flip_address;
+static uint8_t fm1_p33_read(uint32_t a){assert(a==6||a==9);if(++reads==fail_read)fm1_p33_timeouts++;return registers[a];}
+static void fm1_p33_write(uint32_t a,uint8_t v){assert(writes<40);addresses[writes]=a;values[writes++]=v;if(a!=stall_address)registers[a]=a==jump_address?(a==6?15:31):a==flip_address?(v^128):v;}
+static void fm1_delay_us(uint32_t us){assert(us==100);delays++;}
+static void reset(uint8_t a,uint8_t b){memset(registers,0,sizeof registers);registers[6]=a;registers[9]=b;writes=reads=delays=fail_read=stall_address=jump_address=flip_address=fm1_p33_timeouts=0;rf_power_probe_ready=0;}
+@FMER_ACTUAL_HELPERS@
+int main(void){unsigned i;
+reset(0x0b,0x1b);rf_power_prepare();assert(rf_power_probe_ready&&writes==8&&delays==8);
+for(i=0;i<8;i++){assert(addresses[i]==(i<4?6:9));assert(values[i]==(i<4?12+i:28+i-4));}
+assert(registers[6]==15&&registers[9]==31&&fm1_ble_bc.frame_probe[60]==11&&fm1_ble_bc.frame_probe[62]==15);
+reset(15,31);rf_power_prepare();assert(rf_power_probe_ready&&!writes);
+reset(0,0);rf_power_prepare();assert(rf_power_probe_ready&&writes==22);
+reset(11,27);stall_address=6;rf_power_prepare();assert(!rf_power_probe_ready&&writes==1);
+reset(11,27);stall_address=9;rf_power_prepare();assert(!rf_power_probe_ready&&writes==5);
+reset(11,27);fail_read=1;rf_power_prepare();assert(!rf_power_probe_ready&&!writes&&rf_power_probe_timeouts==1);
+reset(11,27);fail_read=5;rf_power_prepare();assert(!rf_power_probe_ready&&writes==2&&rf_power_probe_timeouts==1);
+reset(11,27);jump_address=6;rf_power_prepare();assert(!rf_power_probe_ready&&writes==1&&rf_power_probe_failed);
+reset(11,27);jump_address=9;rf_power_prepare();assert(!rf_power_probe_ready&&writes==5&&rf_power_probe_failed);
+reset(11,27);flip_address=6;rf_power_prepare();assert(!rf_power_probe_ready&&writes==1&&rf_power_probe_failed);
+puts("Power helper actual-C tests: 10 scenarios passed");return 0;}

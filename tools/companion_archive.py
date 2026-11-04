@@ -20,7 +20,7 @@ def validate(value):
     if not isinstance(value,dict) or set(value)!={'format','version','payload','sha256'} or value['format']!='FMER-UNIT-BACKUP' or type(value['version']) is not int or value['version']!=1:raise ValueError('Unsupported unit backup')
     p=value['payload'];raw=library.canonical(p)
     if len(raw)>library.MAX_FILE_BYTES or hashlib.sha256(raw).hexdigest()!=value['sha256']:raise ValueError('Unit backup checksum mismatch')
-    if not isinstance(p,dict) or set(p) not in ({'identity','created','instruments','projects','live','midi'},{'identity','created','instruments','projects','live','midi','fx_default'}) or p['identity'] not in ('FM-1_721','FM-1_722','FM-1_723','FM-1_724','FM-1_725','FM-1_726','FM-1_727','FM-1_728','FM-1_729','FM-1_730','FM-1_731','FM-1_733','FM-1_734','FM-1_735'):raise ValueError('Backup requires FMER721-735')
+    if not isinstance(p,dict) or set(p) not in ({'identity','created','instruments','projects','live','midi'},{'identity','created','instruments','projects','live','midi','fx_default'}) or p['identity'] not in ('FM-1_721','FM-1_722','FM-1_723','FM-1_724','FM-1_725','FM-1_726','FM-1_727','FM-1_728','FM-1_729','FM-1_730','FM-1_731','FM-1_733','FM-1_734','FM-1_735','FM-1_736'):raise ValueError('Backup requires FMER721-736')
     if 'fx_default' in p and (type(p['fx_default']) is not int or not 0<=p['fx_default']<720):raise ValueError('Invalid personal FX default')
     datetime.fromisoformat(p['created'])
     for key,size in (('instruments',128),('projects',16)):
@@ -30,6 +30,8 @@ def validate(value):
     if any(x is None for x in p['instruments'][64:]):raise ValueError('DEFAULT device slots must remain populated')
     decode(p['live'])
     import fm1_native_bridge_v18 as bridge
+    if p['identity']=='FM-1_736':
+        import fm1_native_bridge_v29 as bridge
     bridge.midi_settings_request(p['midi'],0)
     return p
 
@@ -59,6 +61,10 @@ def plan(value):
 
 def restore(client,value,directory,progress=lambda *args,**kwargs:None):
     p=validate(value);completed=[]
+    # Check destination MIDI capabilities before restoring any instruments.
+    # A valid736 Bluetooth-clock backup cannot silently coerce an older unit.
+    if p['midi'][3]==3 and client.session.verified_identity!='FM-1_736':
+        raise ValueError('This backup uses Bluetooth clock, which requires FMER736. No restore slots were written.')
     # The caller commits a complete destination backup before entering here.
     for key,write in (('instruments',client.push_slot),('projects',client.push_project)):
         for slot,record in enumerate(p[key]):

@@ -1,5 +1,7 @@
 #include "synth.hpp"
 #include "target_hot.hpp"
+#include "finite_float.hpp"
+#include "va_note_frequency.hpp"
 
 #include <algorithm>
 #include <array>
@@ -48,7 +50,9 @@ using VaPhase = float;
 using VaPhase = double;
 #endif
 
-float poly_blep(VaPhase phase, VaPhase increment) noexcept {
+detail::VaNoteFrequencyTable va_note_frequencies;
+
+FMER_SAMPLE_INLINE float poly_blep(VaPhase phase, VaPhase increment) noexcept {
     if (phase < increment) {
         const float x = static_cast<float>(phase / increment);
         return x + x - x * x - 1.0f;
@@ -78,6 +82,9 @@ void initialize_tables() {
         PitchEnv::init(Synth::native_sample_rate);
         Lfo::init(Synth::native_sample_rate);
         Dx7Note::init_tuning();
+        // Construction owns initialization, not the audio callback. Later
+        // Synth construction/init never rewrites a table another voice uses.
+        va_note_frequencies.initialize();
 #if defined(FMER_DEVICE)
     initialized = true;
 #else
@@ -87,6 +94,9 @@ void initialize_tables() {
 }
 
 struct Synth::Impl {
+    static FMER_DSP_HOT void render(Impl* impl, float* mono, std::size_t frames,
+                                   float* dry, std::uint8_t bypass_mask,
+                                   std::uint8_t preview_sources) noexcept;
     struct VoiceState {
         std::array<char, 156> snapshot{};
         std::uint64_t age{};
@@ -106,7 +116,7 @@ struct Synth::Impl {
         float velocity_gain{};
         std::uint8_t envelope_stage{};
         // Fixed control-rate trajectory, independent of render call sizes.
-        float pitch{}, glide_start{}, glide_target{}, mix_gain{1.f}, dry_gain{-1.f};
+        float pitch{}, glide_start{}, glide_target{}, mix_gain{1.f}, dry_gain{-1.f}, channel_gain{1.f};
         std::uint32_t glide_elapsed{}, glide_frames{}, glide_tick{};
         std::int32_t fm_pitch_offset{};
         GlideContour glide_contour{GlideContour::linear};
@@ -141,7 +151,7 @@ struct Synth::Impl {
     }
     // A bounded correction bridges only interrupted voices. A free voice's
     // attack is unchanged; no extra oscillator, allocation or retired voice.
-    static float continuous_sample(Voice& v,float sample) noexcept {
+    static FMER_DSP_HOT float continuous_sample(Voice& v,float sample) noexcept {
         if(v.bridge_remaining) {
             if(v.bridge_pending){v.bridge_offset=v.last_sample-sample;v.bridge_pending=false;}
             sample+=v.bridge_offset*(static_cast<float>(v.bridge_remaining)/128.f);
@@ -228,11 +238,11 @@ struct Synth::Impl {
 
     static void va_pitch(Voice& voice, int bend) noexcept {
 #if defined(FMER_DEVICE)
-        voice.frequency = 440.0f * std::exp2((voice.glide_target - 69) / 12.0f);
+        voice.frequency = va_note_frequencies.at(static_cast<std::uint8_t>(voice.glide_target));
         const float interval = (bend - 8192) * (3.0f / 8192.0f);
         voice.increment = std::min(0.49f, voice.frequency * (bend==8192?1.f:std::exp2(interval / 12.0f)) / native_sample_rate);
 #else
-        voice.frequency = 440.0 * std::pow(2.0, (voice.glide_target - 69) / 12.0);
+        voice.frequency = va_note_frequencies.at(static_cast<std::uint8_t>(voice.glide_target));
         const double interval = (bend - 8192) * (3.0 / 8192.0);
         voice.increment = std::min(VaPhase(.49),voice.frequency * std::pow(2.0,interval/12.0) / native_sample_rate);
 #endif
@@ -259,10 +269,15 @@ struct Synth::Impl {
         } else voice.glide_elapsed = std::min(voice.glide_frames, elapsed + static_cast<std::uint32_t>(control_block_size));
     }
 
-    static float smooth_mix(Voice& voice,float target) noexcept {
+    static FMER_DSP_HOT float smooth_mix(Voice& voice,float target) noexcept {
         voice.mix_gain += .004f*(target-voice.mix_gain);
-        if(std::abs(target-voice.mix_gain)<.00001f)voice.mix_gain=target;
+        if(absolute_float(target-voice.mix_gain)<.00001f)voice.mix_gain=target;
         return voice.mix_gain;
+    }
+    static FMER_DSP_HOT float smooth_channel(Voice& voice,float target) noexcept {
+        voice.channel_gain += .004f*(target-voice.channel_gain);
+        if(absolute_float(target-voice.channel_gain)<.00001f)voice.channel_gain=target;
+        return voice.channel_gain;
     }
 
     static void release(Voice& voice) noexcept {
@@ -301,7 +316,11 @@ struct Synth::Impl {
 
     // Avoid a register-save/call/restore for every voice on every sample.
     FMER_SAMPLE_INLINE static float va_sample(Voice& voice,float wheel,bool lfo_enabled) noexcept {
-        voice.lfo_gain += .004f*((lfo_enabled?1.f:0.f)-voice.lfo_gain);
+        const float lfo_target=lfo_enabled?1.f:0.f;
+        if(voice.lfo_gain!=lfo_target)voice.lfo_gain += .004f*(lfo_target-voice.lfo_gain);
+        else voice.lfo_gain=lfo_target;
+        // Exact0/1 fixed points need no multiply/add. Assigning the target also
+        // retains the old recurrence's +0 result if a -0 ever reaches the state.
         if (voice.envelope_stage == 0) {
             voice.envelope += voice.attack_step;
             if (voice.envelope >= 1.0f) { voice.envelope = 1.0f; voice.envelope_stage = 1; }
@@ -323,11 +342,16 @@ struct Synth::Impl {
             voice.wheel_phase=(voice.wheel_phase+1902u)&0xffffffu;
         }
         if (voice.va_lfo_amount > 0.0f) {
-            const float lfo = static_cast<float>(Sin::lookup(static_cast<int32_t>(voice.va_lfo_phase))) / 16777216.0f;
-            const float x = lfo * voice.va_lfo_amount * voice.lfo_gain;
-            // exp(x), |x| <= ln(2)/12: error below 5e-7, <0.001 cent.
-            const float ratio = 1.0f + x * (1.0f + x * (0.5f + x * (1.0f / 6.0f)));
-            dt = std::min(VaPhase(0.49), dt * static_cast<VaPhase>(ratio));
+            if(voice.lfo_gain!=0.f) {
+                const float lfo = static_cast<float>(Sin::lookup(static_cast<int32_t>(voice.va_lfo_phase))) / 16777216.0f;
+                const float x = lfo * voice.va_lfo_amount * voice.lfo_gain;
+                // exp(x), |x| <= ln(2)/12: error below 5e-7, <0.001 cent.
+                const float ratio = 1.0f + x * (1.0f + x * (0.5f + x * (1.0f / 6.0f)));
+                dt = std::min(VaPhase(0.49), dt * static_cast<VaPhase>(ratio));
+            }
+            // At exactzero, x is +/-0 and ratio is exactly1; dt is already
+            // bounded. Keep phase advancing while disabled so enabling a held
+            // voice resumes the same modulation phase without retriggering it.
             voice.va_lfo_phase = (voice.va_lfo_phase + voice.va_lfo_increment) & 0xFFFFFFu;
         }
         float oscillator = 0;
@@ -417,6 +441,7 @@ void Synth::Impl::trigger(Voice& voice, const Patch& instrument, SynthEngine nex
         }
         if(interrupted){voice.last_sample=previous_sample;voice.bridge_pending=true;voice.bridge_remaining=128;}
         voice.lfo_gain=next_lfo?1.f:0.f;
+        voice.channel_gain=volume[channel]*expression[channel];
         for(std::size_t i=0;i<instrument.vced.size();++i)voice.snapshot[i]=static_cast<char>(instrument.vced[i]);
         voice.snapshot[155]=0x3f;
         voice.engine=next_engine;
@@ -720,13 +745,44 @@ void Synth::pitch_bend(std::uint8_t channel, std::uint16_t value14) noexcept {
 void Synth::set_lfo_enabled(bool enabled) noexcept { impl_->lfo_enabled=enabled; }
 
 void Synth::render(float* mono, std::size_t frames, float* dry, std::uint8_t bypass_mask, std::uint8_t preview_sources) noexcept {
-    if (!mono && frames) { ++impl_->counters.rejected_events; return; }
-    auto& state = *impl_;
+    // Target XIP/RAM calls require an indirect entry. The hot body retains the
+    // exact sample order and may call XIP helpers; it is not flash-busy safe.
+#if defined(FMER_DEVICE) && !defined(_MSC_VER)
+    auto volatile render = &Impl::render;
+    render(impl_.get(), mono, frames, dry, bypass_mask, preview_sources);
+#else
+    Impl::render(impl_.get(), mono, frames, dry, bypass_mask, preview_sources);
+#endif
+}
+
+FMER_DSP_HOT void Synth::Impl::render(Impl* impl, float* mono, std::size_t frames,
+                                    float* dry, std::uint8_t bypass_mask,
+                                    std::uint8_t preview_sources) noexcept {
+    if (!mono && frames) { ++impl->counters.rejected_events; return; }
+    auto& state = *impl;
+#if defined(FMER_DEVICE) && !defined(_MSC_VER)
+    // This same-translation-unit helper stays in XIP for note-start callers.
+    // A direct relative call from the RAM renderer cannot reach that region.
+    auto volatile pitch_step = &Impl::pitch_step;
+    auto volatile fm_finished = &Dx7Note::finished;
+    auto volatile fm_compute = &Dx7Note::compute;
+    auto volatile lfo_sample = &Lfo::getsample;
+    auto volatile lfo_delay = &Lfo::getdelay;
+#else
+    auto pitch_step = &Impl::pitch_step;
+    auto fm_finished = &Dx7Note::finished;
+    auto fm_compute = &Dx7Note::compute;
+    auto lfo_sample = &Lfo::getsample;
+    auto lfo_delay = &Lfo::getdelay;
+#endif
     constexpr float gain = 0.15f / 16777216.0f; // Q24 plus fixed mix headroom.
     if (!frames) return;
     std::fill_n(mono, frames, 0.0f);
     if(dry)std::fill_n(dry,frames,0.f);
-    if(state.parts_enabled)for(std::size_t i=0;i<frames;++i)if(((state.scope_frame+i)&3u)==0u)
+    // Visit exactly the existing quarter-rate scope positions, including
+    // callbacks beginning between positions. Audio and scope samples retain
+    // their original order; unused frame positions need no branch or store.
+    if(state.parts_enabled)for(std::size_t i=(4u-(state.scope_frame&3u))&3u;i<frames;i+=4u)
         for(unsigned t=0;t<4;t++)state.scope[t][((state.scope_frame+i)/4u)%128u]=0;
     // Voice order (and each sample's arithmetic order) stays unchanged. Work
     // over contiguous blocks so inactive voices and metadata are not rescanned
@@ -735,8 +791,10 @@ void Synth::render(float* mono, std::size_t frames, float* dry, std::uint8_t byp
         if (!voice.active) continue;
         const float volume = state.volume[voice.channel], expression = state.expression[voice.channel];
         const bool unity = volume == 1.0f && expression == 1.0f;
+        const float channel_target=volume*expression;
+        const bool stable_channel=voice.channel_gain==channel_target;
         const bool is_part=voice.part<part_limit;
-        const auto tap=[&](std::size_t at,float value){
+        const auto tap=[&](std::size_t at,float value) FMER_LAMBDA_INLINE {
             const auto absolute=state.scope_frame+static_cast<std::uint32_t>(at);
             if(is_part && !(absolute&3u))state.scope[voice.part][(absolute/4u)%128u]=static_cast<std::int16_t>(std::clamp(value*32767.f,-32767.f,32767.f));
         };
@@ -744,7 +802,7 @@ void Synth::render(float* mono, std::size_t frames, float* dry, std::uint8_t byp
         if(voice.dry_gain<0.f || !dry)voice.dry_gain=dry_target;
         const bool stable_route=voice.dry_gain==dry_target;
         float* destination=dry_target?dry:mono;
-        const auto route_sample=[&](std::size_t at,float sample){
+        const auto route_sample=[&](std::size_t at,float sample) FMER_LAMBDA_INLINE {
             if(voice.dry_gain<dry_target)voice.dry_gain=std::min(dry_target,voice.dry_gain+1.f/128.f);
             else voice.dry_gain=std::max(dry_target,voice.dry_gain-1.f/128.f);
             mono[at]+=sample*(1.f-voice.dry_gain);dry[at]+=sample*voice.dry_gain;
@@ -762,41 +820,44 @@ void Synth::render(float* mono, std::size_t frames, float* dry, std::uint8_t byp
         if (voice.engine == SynthEngine::va) {
             for (std::size_t frame = 0; frame < frames && voice.active; ++frame) {
                 if(voice.glide_frames) {
-                    if(!voice.glide_tick)Impl::pitch_step(voice,state.controllers[voice.channel].values_[kControllerPitch]);
+                    if(!voice.glide_tick)pitch_step(voice,state.controllers[voice.channel].values_[kControllerPitch]);
                     voice.glide_tick=(voice.glide_tick+1)%control_block_size;
                 }
                 const float sample = Impl::continuous_sample(voice,Impl::va_sample(voice,state.modwheel[voice.channel],lfo_enabled));
-                if(is_part)tap(frame,sample*volume*expression);
-                if(!stable_route)route_sample(frame,sample*volume*expression*(stable_mix?part_gain:Impl::smooth_mix(voice,part_gain)));
-                else if(is_part && !stable_mix)destination[frame]+=sample*volume*expression*Impl::smooth_mix(voice,part_gain);
-                else if(is_part && part_gain!=1.f)destination[frame]+=sample*volume*expression*part_gain;
-                else destination[frame] += unity ? sample : sample * volume * expression;
+                const float controlled=stable_channel?(unity?sample:sample*volume*expression):
+                    sample*Impl::smooth_channel(voice,channel_target);
+                if(is_part)tap(frame,controlled);
+                if(!stable_route)route_sample(frame,controlled*(stable_mix?part_gain:Impl::smooth_mix(voice,part_gain)));
+                else if(is_part && !stable_mix)destination[frame]+=controlled*Impl::smooth_mix(voice,part_gain);
+                else if(is_part && part_gain!=1.f)destination[frame]+=controlled*part_gain;
+                else destination[frame] += controlled;
             }
             continue;
         }
         std::size_t frame = 0;
         while (frame < frames) {
             if (voice.cursor == control_block_size) {
-                if (voice.released && voice.fm.finished()) { voice.active = false; break; }
+                if (voice.released && (voice.fm.*fm_finished)()) { voice.active = false; break; }
                 voice.block.fill(0);
                 auto& controller=state.controllers[voice.channel];
-                Impl::pitch_step(voice,controller.values_[kControllerPitch]);
+                pitch_step(voice,controller.values_[kControllerPitch]);
                 const auto bend=controller.values_[kControllerPitch];
                 if(state.modwheel[voice.channel]>0.f) {
                     controller.values_[kControllerPitch]=bend+static_cast<int>(static_cast<float>(Sin::lookup(static_cast<int32_t>(voice.wheel_phase))) * (1365.333333f/16777216.f) * state.modwheel[voice.channel]);
                     voice.wheel_phase=(voice.wheel_phase+121740u)&0xffffffu;
                 }
                 voice.lfo_gain+=.22625f*((lfo_enabled?1.f:0.f)-voice.lfo_gain);
-                const auto lfo_sample=voice.lfo.getsample(), lfo_delay=voice.lfo.getdelay();
-                voice.fm.compute(voice.block.data(), lfo_sample,
-                    static_cast<int32_t>(static_cast<float>(lfo_delay)*voice.lfo_gain), &controller);
+                const auto sample=(voice.lfo.*lfo_sample)(), delay=(voice.lfo.*lfo_delay)();
+                (voice.fm.*fm_compute)(voice.block.data(), sample,
+                    static_cast<int32_t>(static_cast<float>(delay)*voice.lfo_gain), &controller);
                 controller.values_[kControllerPitch]=bend;
                 voice.cursor = 0;
             }
             const auto count = std::min(frames-frame, control_block_size-voice.cursor);
             const bool bridging=voice.bridge_remaining!=0;
-            if(bridging)for(std::size_t i=0;i<count;++i) {
-                const float sample=Impl::continuous_sample(voice,static_cast<float>(voice.block[voice.cursor+i])*gain)*volume*expression;
+            if(bridging || !stable_channel)for(std::size_t i=0;i<count;++i) {
+                const float raw=Impl::continuous_sample(voice,static_cast<float>(voice.block[voice.cursor+i])*gain);
+                const float sample=stable_channel?raw*volume*expression:raw*Impl::smooth_channel(voice,channel_target);
                 if(is_part)tap(frame+i,sample);
                 const float mixed=sample*(stable_mix?part_gain:Impl::smooth_mix(voice,part_gain));
                 if(!stable_route)route_sample(frame+i,mixed);else destination[frame+i]+=mixed;
@@ -811,8 +872,8 @@ void Synth::render(float* mono, std::size_t frames, float* dry, std::uint8_t byp
                 destination[frame+i] += static_cast<float>(voice.block[voice.cursor+i]) * gain;
             else for (std::size_t i = 0; i < count; ++i)
                 destination[frame+i] += static_cast<float>(voice.block[voice.cursor+i]) * gain * volume * expression;
-            if(!bridging)voice.last_sample=static_cast<float>(voice.block[voice.cursor+count-1])*gain;
-            if(is_part && !bridging)for(std::size_t i=(4u-((state.scope_frame+frame)&3u))&3u;i<count;i+=4u)
+            if(!bridging && stable_channel)voice.last_sample=static_cast<float>(voice.block[voice.cursor+count-1])*gain;
+            if(is_part && !bridging && stable_channel)for(std::size_t i=(4u-((state.scope_frame+frame)&3u))&3u;i<count;i+=4u)
                 tap(frame+i,static_cast<float>(voice.block[voice.cursor+i])*gain*volume*expression);
             voice.cursor += count;
             frame += count;

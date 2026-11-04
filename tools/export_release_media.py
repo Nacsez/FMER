@@ -33,6 +33,8 @@ def export(out, chrome):
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     manifest = json.loads((R / 'docs/help/feature-plates.json').read_text())
+    version = manifest['firmware'].removeprefix('FM-1_')
+    if not re.fullmatch(r'[0-9]{3}',version): raise ValueError('Invalid guide firmware identity')
     for folder in ('SVG', 'PNG', 'Copy'):
         (out / folder).mkdir()
     errors, layout_errors = [], []
@@ -59,19 +61,23 @@ def export(out, chrome):
         printfile.write_text('<!doctype html><meta charset="utf-8">'+style+images, encoding='utf8')
         page.goto(printfile.as_uri())
         page.wait_for_function('Array.from(document.images).every(i=>i.complete && i.naturalWidth>0)')
-        page.pdf(path=str(out/'FMER 734 Visual Guide.pdf'), prefer_css_page_size=True, print_background=True)
-        page.pdf(path=str(out/'FMER 734 Shortcuts.pdf'), prefer_css_page_size=True, print_background=True, page_ranges=str(len(manifest['features'])))
+        page.pdf(path=str(out/f'FMER {version} Visual Guide.pdf'), prefer_css_page_size=True, print_background=True)
+        page.pdf(path=str(out/f'FMER {version} Shortcuts.pdf'), prefer_css_page_size=True, print_background=True, page_ranges=str(len(manifest['features'])))
         printfile.unlink()
         browser.close()
     if errors or layout_errors:
         raise ValueError({'browser_errors': errors, 'overflow': layout_errors})
-    for path in (R/'docs/release').glob('*.md'):
+    # A shareable visual kit must not sweep in private/historical bench notes.
+    # Keep the editable writing aligned with this exact release and artwork.
+    for name in (f'INSTALLATION_{version}.md', f'RELEASE_NOTES_{version}.md',
+                 f'MARKETING_COPY_{version}.md', 'ARTWORK.md'):
+        path = R/'docs/release'/name
         shutil.copy2(path, out/'Copy'/path.name)
         (out/'Copy'/(path.stem+'.html')).write_text(prose_html(path.read_text(encoding='utf8')),encoding='utf8')
     cards=''.join('<article><h2>'+html.escape(e['title'])+'</h2><a href="SVG/'+e['file']+'"><img loading="lazy" src="PNG/'+Path(e['file']).stem+'.png" alt="'+html.escape(e['title'])+'"></a><p>'+html.escape(e['summary'])+'</p></article>' for e in manifest['features'])
     links=''.join('<li><a href="Copy/'+p.stem+'.html">'+html.escape(p.stem.replace('_', ' '))+'</a> · <a href="Copy/'+p.name+'">editable text</a></li>' for p in sorted((out/'Copy').glob('*.md')))
-    (out/'START HERE.html').write_text('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FMER 734 / Release kit</title><style>body{background:#070709;color:#f5f7fa;font:18px/1.6 system-ui;margin:32px}main{max-width:1400px;margin:auto}h1,a{color:#76ff53}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:24px}article{padding:18px;background:#101014;border:1px solid #444}img{width:100%}</style><main><h1>FMER / 734 release kit</h1><p>Annotated production screens, workflows, writing drafts and shortcuts. Click any sheet for its full-size SVG. PNG copies are in the PNG folder.</p><p><a href="FMER 734 Visual Guide.pdf">Printable visual guide</a> · <a href="FMER 734 Shortcuts.pdf">One-page shortcut sheet</a></p><ul>'+links+'</ul><section>'+cards+'</section></main></html>',encoding='utf8')
-    (out/'README.txt').write_text('FMER 734 visual release kit\n\nOpen START HERE.html. All files work offline. SVG embeds the exact captured image bytes; PNG and PDF exports use those same sheets. Hardware frames use the production renderer with illustrative data; Companion frames use an isolated library. They are not hardware photographs or new audio/transport qualification. Source and provenance: tools/feature_capture.cpp, tools/build_release_media.py, docs/help/feature-plates.json. Copy is a draft for owner review. No public upload has occurred. No new firmware build is represented by this kit.\n',encoding='utf8')
+    (out/'START HERE.html').write_text(('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FMER 734 / Release kit</title><style>body{background:#070709;color:#f5f7fa;font:18px/1.6 system-ui;margin:32px}main{max-width:1400px;margin:auto}h1,a{color:#76ff53}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:24px}article{padding:18px;background:#101014;border:1px solid #444}img{width:100%}</style><main><h1>FMER / 734 release kit</h1><p>Annotated production screens, workflows, writing drafts and shortcuts. Click any sheet for its full-size SVG. PNG copies are in the PNG folder.</p><p><a href="FMER 734 Visual Guide.pdf">Printable visual guide</a> · <a href="FMER 734 Shortcuts.pdf">One-page shortcut sheet</a></p><ul>'+links+'</ul><section>'+cards+'</section></main></html>').replace('734',version),encoding='utf8')
+    (out/'README.txt').write_text(('FMER 734 visual release kit\n\nOpen START HERE.html. All files work offline. SVG embeds the exact captured image bytes; PNG and PDF exports use those same sheets. Hardware frames use the production renderer with illustrative data; Companion frames use an isolated library. They are not hardware photographs or new audio/transport qualification. Source and provenance: tools/feature_capture.cpp, tools/build_release_media.py, docs/help/feature-plates.json. Copy is a draft for owner review. No public upload has occurred. No new firmware build is represented by this kit.\n').replace('734',version),encoding='utf8')
     shutil.copy2(R/'LICENSE', out/'LICENSE')
     manifest.update(files={p.relative_to(out).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(out.rglob('*')) if p.is_file()}, browser_errors=errors, layout_errors=layout_errors)
     (out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')

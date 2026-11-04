@@ -4,6 +4,7 @@
 #include "effects.hpp"
 #include "delay_timing.h"
 #include "finite_float.hpp"
+#include "target_hot.hpp"
 #include "parameters.hpp"
 #include "performance.hpp"
 #include "multitrack.hpp"
@@ -15,6 +16,7 @@
 #include "memory_layout.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace {
 constexpr uint8_t seq_source = 4, arp_source = 5;
@@ -42,9 +44,12 @@ bool validated_controls_known{};
 uint16_t fx_order{},fx_default{};
 uint8_t modulation[2]{};
 // Bank Select is scoped to transport and channel; USB and TRS cannot steal banks.
-uint8_t midi_bank[2][16][2]{};
+uint8_t midi_bank[3][16][2]{};
 uint16_t poly_resume{6};
 float scratch[block_capacity],dry_bus[block_capacity];
+float output_gain{},output_gain_target{},output_gain_step{};
+uint16_t output_gain_remaining{};
+bool output_gain_initialized{};
 uint8_t quiet_frame[block_capacity];
 bool countin_quiet{},arp_capture{},preview_previous{};
 uint8_t arp_capture_note{128};
@@ -82,7 +87,12 @@ uint8_t midi_owned[128]{}; // Physical/sequence/arp ownership on one explicit TX
 bool midi_clock_running{}, external_running{}, have_clock{}, midi_from_input{};
 uint64_t midi_next_clock{}, midi_clock_remainder{}, last_clock{};
 uint32_t clock_period{919};
-uint64_t sensing_frame[2]{}; bool sensing[2]{};
+uint32_t clock_period_q8{919u<<8};
+bool clock_interval_known{};
+uint64_t sensing_frame[3]{}; bool sensing[3]{};
+uint8_t input_index(uint8_t source){return source==1?0:source==2?1:source==6?2:255;}
+uint8_t input_source(uint8_t index){return index<2?static_cast<uint8_t>(index+1):6;}
+uint8_t clock_input(){const auto c=midi_settings.value[FMER_MIDI_CLOCK_SOURCE];return c==3?6:c;}
 
 void increment(uint32_t& value) { if (value != UINT32_MAX) ++value; }
 void state_modified() { if (++revision == 0) revision = 1; }
@@ -321,6 +331,16 @@ bool pitch_owned(uint8_t pitch) {
     for (const auto& owner : owners) if (owner.active && owner.pitch == pitch) return true;
     return false;
 }
+void retire_input(uint8_t source) {
+    // Active Sensing/disconnection belongs to one input cable. It must not
+    // panic physical keys, another transport, local patterns or shared FX.
+    for(auto& owner:owners)if(owner.active && owner.source==source)owner.active=false;
+    synth->panic_source(source);
+    if(controls.value[FMER_ARP_ENABLE]) {
+        for(uint32_t n=0;n<128;++n)if(!pitch_owned(static_cast<uint8_t>(n)))
+            checked(arpeggiator->note_off(static_cast<uint8_t>(n)));
+    }
+}
 InputOwner* find_owner(uint8_t source, uint8_t channel, uint8_t pitch) {
     for (auto& owner : owners)
         if (owner.active && owner.source == source && owner.channel == channel && owner.pitch == pitch) return &owner;
@@ -503,21 +523,31 @@ extern "C" void fmer_dsp_panic(void) {
     if (!synth) return;
     stop_sequence(); stop_arp(); recording = false;external_running=false;midi_release_all();
     single_live=false;single_sequence_requested=false;
+    attacks_this_block=0;
     for (auto& owner : owners) owner.active = false;
     std::fill_n(pedal, 16, false);
     synth->panic(); effects->reset(); state_modified();
 }
 extern "C" void fmer_dsp_midi(uint8_t status, uint8_t a, uint8_t b, uint8_t source) {
-    if (!synth || a > 127 || b > 127 || source < 1 || source > 3) return;
-    if(source<3) {sensing_frame[source-1]=frame;if(status==0xfe)sensing[source-1]=true;}
+    const auto input=input_index(source);
+    if (!synth || a > 127 || b > 127 || (source!=3 && input==255)) return;
+    if(input<3) {sensing_frame[input]=frame;if(status==0xfe)sensing[input]=true;}
     if(status>=0xf0) {
         if(status==0xff){fmer_dsp_panic();return;}
-        if(source==3 || source!=midi_settings.value[FMER_MIDI_CLOCK_SOURCE])return;
+        if(input==255 || source!=clock_input())return;
         if(status==0xf8) {
             increment(midi_metrics.received_clock);
             if(have_clock && frame>last_clock) {
                 const auto elapsed=frame-last_clock;
-                if(elapsed>=128 && elapsed<=11025)clock_period=(clock_period*3u+static_cast<uint32_t>(elapsed))/4u;
+                if(elapsed>=128 && elapsed<=11025) {
+                    const auto measured=static_cast<uint32_t>(elapsed);
+                    if(clock_interval_known)
+                        clock_period_q8=static_cast<uint32_t>(static_cast<int32_t>(clock_period_q8)+
+                            (static_cast<int32_t>(measured<<8)-static_cast<int32_t>(clock_period_q8))/4);
+                    else clock_period_q8=measured<<8;
+                    clock_period=(clock_period_q8+128u)>>8;
+                    clock_interval_known=true;
+                }
             }
             have_clock=true;last_clock=frame;
             if(external_running) {
@@ -525,13 +555,17 @@ extern "C" void fmer_dsp_midi(uint8_t status, uint8_t a, uint8_t b, uint8_t sour
                     if(arpeggiator->running())checked(arpeggiator->clock(frame,clock_period,sink()));
                     checked(multi->clock(frame,clock_period,track_sink()));mirror_recorded_patterns();
                 }
-                else if(sequencer->running())checked(sequencer->clock(frame,clock_period,sink()));
-                else if(arpeggiator->running())checked(arpeggiator->clock(frame,clock_period,sink()));
+                else {
+                    if(arpeggiator->running())checked(arpeggiator->clock(frame,clock_period,sink()));
+                    if(sequencer->running())checked(sequencer->clock(frame,clock_period,sink()));
+                }
             }
         } else if(midi_settings.value[FMER_MIDI_TRANSPORT_RX]) {
             if(status==0xfa || status==0xfb) {
                 external_running=true;have_clock=false;recording=false;increment(midi_metrics.received_start);
-                const bool run_sequence=!controls.value[FMER_ARP_ENABLE] || arp_capture || (!parts_mode() && single_sequence_requested);
+                const bool run_sequence=!controls.value[FMER_ARP_ENABLE] || arp_capture ||
+                    (!parts_mode() && (single_sequence_requested || sequencer->running() || multi->running()));
+                if(run_sequence && !parts_mode())single_sequence_requested=true;
                 if(controls.value[FMER_ARP_ENABLE] && !arp_capture) {
                     if(arpeggiator->running())checked(arpeggiator->stop(frame,sink()));
                     checked(status==0xfa?arpeggiator->start(frame,sink()):arpeggiator->resume(frame,sink()));
@@ -567,10 +601,10 @@ extern "C" void fmer_dsp_midi(uint8_t status, uint8_t a, uint8_t b, uint8_t sour
     if (source != 3 && controls.value[FMER_MIDI_CHANNEL] &&
         controls.value[FMER_MIDI_CHANNEL] != static_cast<uint32_t>(channel)+1u) return;
     if(source!=3 && (!parts_mode() || channel<4u) && (status&0xf0)==0xb0 && (a==0 || a==32)) {
-        midi_bank[source-1][channel][a==32]=b;return;
+        midi_bank[input][channel][a==32]=b;return;
     }
-    const auto bank=source<3?midi_bank[source-1][channel][0]:0;
-    const auto bank_lsb=source<3?midi_bank[source-1][channel][1]:0;
+    const auto bank=input<3?midi_bank[input][channel][0]:0;
+    const auto bank_lsb=input<3?midi_bank[input][channel][1]:0;
     const auto program_slot=static_cast<uint32_t>(a)+(bank==0?64u:0u);
     const bool program_valid=a<64u && bank<2u && bank_lsb==0;
     if(parts_mode() && source!=3){
@@ -1104,6 +1138,7 @@ static int performance_command(uint32_t command) {
 }
 extern "C" int fmer_dsp_transport(uint32_t command) {
     if (!synth) return 0;
+    if(command==FMER_TRANSPORT_STOP)single_sequence_requested=false;
     if(command>>28)return performance_command(command);
     if(command==FMER_TRANSPORT_LAUNCH_TRACK || command==FMER_TRANSPORT_LAUNCH_ALL){
         if(!multi_playback() || !multi->running())return 0;
@@ -1150,7 +1185,8 @@ extern "C" int fmer_dsp_transport(uint32_t command) {
     if(!parts_mode() && command==FMER_TRANSPORT_PLAY){
         recording=false;
         if(multi->running() || sequencer->running()){stop_sequence();single_sequence_requested=false;}
-        else {configure_single();single_sequence_requested=true;if(midi_settings.value[FMER_MIDI_CLOCK_SOURCE])external_running=true;
+        else {configure_single();single_sequence_requested=true;
+            if(midi_settings.value[FMER_MIDI_CLOCK_SOURCE] && !midi_settings.value[FMER_MIDI_TRANSPORT_RX])external_running=true;
             checked(multi->start(frame,track_sink()));}
         state_modified();pattern_modified();return 1;
     }
@@ -1163,7 +1199,7 @@ extern "C" int fmer_dsp_transport(uint32_t command) {
         if(command==FMER_TRANSPORT_RECORD && !controls.value[FMER_RECORD_MODE]){stop_sequence();recording=!recording;}
         else if(command==FMER_TRANSPORT_RECORD){if(multi->record_armed()||multi->recording())multi->stop_record();else checked(multi->arm_record(selected_track(),frame,track_sink(),controls.value[FMER_RECORD_MODE]==2?fmer::RecordMode::replace:fmer::RecordMode::overdub));}
         else {recording=false;if(multi->running())stop_sequence();else {
-            if(midi_settings.value[FMER_MIDI_CLOCK_SOURCE])external_running=true;
+            if(midi_settings.value[FMER_MIDI_CLOCK_SOURCE] && !midi_settings.value[FMER_MIDI_TRANSPORT_RX])external_running=true;
             checked(multi->start(frame,track_sink()));}}
         state_modified();pattern_modified();return 1;
     }
@@ -1172,7 +1208,7 @@ extern "C" int fmer_dsp_transport(uint32_t command) {
         recording = false;
         if (sequencer->running()) stop_sequence();
         else {
-            if(midi_settings.value[FMER_MIDI_CLOCK_SOURCE])external_running=true;
+            if(midi_settings.value[FMER_MIDI_CLOCK_SOURCE] && !midi_settings.value[FMER_MIDI_TRANSPORT_RX])external_running=true;
             if (controls.value[FMER_ARP_ENABLE]) set_arp_enabled(false);
             if (sequencer->selected_pattern() != edit_pattern()) pattern_modified();
             checked(sequencer->select_pattern(edit_pattern(), frame, sink()));
@@ -1221,19 +1257,24 @@ extern "C" void fmer_dsp_performance(fmer_performance_state_t* out) {
 extern "C" uint32_t fmer_dsp_pattern_revision(void) { return sequencer ? pattern_revision : 0; }
 extern "C" void fmer_dsp_get_pattern(fmer_pattern_state_t* out) {
     if (!out) return;
-    *out = {};
+    // Direct clearing avoids the target compiler's full stack temporary/copy;
+    // keep every output byte, including padding, deterministic before init.
+    std::memset(out,0,sizeof *out);
     if (!sequencer) return;
     out->song=multi->song();
     for(uint8_t t=0;t<4;t++){out->song_row[t]=multi->song_row(t);out->song_repeat[t]=multi->song_repeat(t);out->song_live[t]=multi->song_live(t);}
     for(uint8_t p=0;p<16;p++)out->pattern_length[p]=multi->pattern(p)->length;
     out->edit_result=edit_result;out->clipboard_length=clipboard_length;out->undo_available=undo_pattern==edit_pattern() && same_pattern(*multi->pattern(edit_pattern()),edit_after);
     out->revision = pattern_revision;out->mode=parts_mode();out->track=selected_track();out->count_in=multi->count_in_remaining();out->count_in_active=multi->record_armed();
-    for(uint8_t t=0;t<4;++t){out->delay_ms=static_cast<uint32_t>(effects->parameters().delay_ms);out->track_pattern[t]=multi->selected_pattern(t);out->track_queued[t]=multi->queued_pattern(t);out->track_step[t]=multi->playing_step(t);out->track_level[t]=tracks[t].level;out->track_mute[t]=tracks[t].mute;out->track_solo[t]=tracks[t].solo;out->track_fx[t]=!tracks[t].fx_bypass;out->track_length[t]=multi->pattern(multi->selected_pattern(t))->length;out->track_sound[t]=tracks[t].sound;out->track_stopped[t]=multi->track_stopped(t);out->track_launch[t]=multi->launch_pending(t);}
+    out->delay_ms=static_cast<uint32_t>(effects->parameters().delay_ms);
+    // The audio owner cannot advance between these reads. Reuse this snapshot's
+    // selected/queued patterns and complete length table instead of re-querying.
+    for(uint8_t t=0;t<4;++t){out->track_pattern[t]=multi->selected_pattern(t);out->track_queued[t]=multi->queued_pattern(t);out->track_step[t]=multi->playing_step(t);out->track_level[t]=tracks[t].level;out->track_mute[t]=tracks[t].mute;out->track_solo[t]=tracks[t].solo;out->track_fx[t]=!tracks[t].fx_bypass;out->track_length[t]=out->pattern_length[out->track_pattern[t]];out->track_sound[t]=tracks[t].sound;out->track_stopped[t]=multi->track_stopped(t);out->track_launch[t]=multi->launch_pending(t);}
     out->length = pattern.length;
     out->selected_pattern = edit_pattern(); out->playing_pattern = static_cast<uint32_t>(sequencer->selected_pattern());
     out->queued_pattern = sequencer->queued_pattern() < FMER_PATTERN_BANKS ? static_cast<uint32_t>(sequencer->queued_pattern()) : FMER_PATTERN_BANKS;
     out->chain_mask = controls.value[FMER_SEQ_CHAIN_MASK]; out->chain_enabled = controls.value[FMER_SEQ_CHAIN];
-    if(multi_playback()){out->playing_pattern=multi->selected_pattern(playback_track());out->queued_pattern=multi->queued_pattern(playback_track());}
+    if(multi_playback()){const auto track=playback_track();out->playing_pattern=out->track_pattern[track];out->queued_pattern=out->track_queued[track];}
     for (uint32_t index = 0; index < FMER_PATTERN_STEPS; ++index) {
         const auto& step = pattern.steps[index];
         out->pitch[index] = step.tie ? FMER_TIE : step.note_count ? step.notes[0].pitch : FMER_REST;
@@ -1277,6 +1318,34 @@ extern "C" uint32_t fmer_dsp_stolen(void) {
 }
 static uint32_t output_metrics[7]={1,0,0,0,0,0,0};
 extern "C" void fmer_dsp_output_metrics(uint32_t out[7]) { if(out)std::copy_n(output_metrics,7,out); }
+// All sample publication, including a retargeted MASTER ramp, runs in copied
+// executable RAM. The fixed target linker bounds this placement; no buffer,
+// callback cadence or sample arithmetic changes. Keep both original loops.
+static FMER_DSP_HOT void publish_output(int32_t* stereo,uint32_t frames) {
+    uint32_t peak=output_metrics[6],clipped=output_metrics[1];
+    const auto publish=[&](uint32_t i,float scale) FMER_LAMBDA_INLINE {
+        const float mixed=(quiet_frame[i]?0.f:scratch[i])+dry_bus[i];
+        const float sample = fmer::finite_float(mixed) ? std::clamp(mixed,-.98f,.98f) : 0.f;
+        peak=std::max(peak,static_cast<uint32_t>(fmer::absolute_float(sample)*32767.f));
+        if((mixed>.98f || mixed<-.98f) && clipped!=UINT32_MAX)++clipped;
+        const auto value = static_cast<int32_t>(sample * scale);
+        stereo[2*i] = stereo[2*i+1] = value;
+    };
+    const uint32_t ramp=std::min<uint32_t>(frames,output_gain_remaining);
+    float current=output_gain;
+    const float step=output_gain_step,target=output_gain_target;
+    uint32_t remaining=output_gain_remaining;
+    for(uint32_t i=0;i<ramp;++i) {
+        current+=step;
+        if(!--remaining)current=target;
+        publish(i,current*16.f);
+    }
+    output_gain=current;output_gain_remaining=static_cast<uint16_t>(remaining);
+    const float scale=current*16.f;
+    for(uint32_t i=ramp;i<frames;++i)publish(i,scale);
+    output_metrics[6]=peak;output_metrics[1]=clipped;
+}
+
 extern "C" void fmer_dsp_render(int32_t* stereo, uint32_t frames, uint32_t gain) {
     if (!synth || !stereo || frames > block_capacity || !frames) return;
     const bool preview=live_preview();
@@ -1289,9 +1358,9 @@ extern "C" void fmer_dsp_render(int32_t* stereo, uint32_t frames, uint32_t gain)
         }
     }
     countin_quiet=multi->record_armed();
-    rendered_to = frame; render_end = frame + frames; rendering = true; attacks_this_block = 0;
+    rendered_to = frame; render_end = frame + frames; rendering = true;
     const auto old_playing = sequencer->selected_pattern(), old_queued = sequencer->queued_pattern();
-    for(uint32_t i=0;i<2;++i)if(sensing[i] && frame-sensing_frame[i]>13230u){sensing[i]=false;fmer_dsp_panic();}
+    for(uint8_t i=0;i<3;++i)if(sensing[i] && frame-sensing_frame[i]>13230u){sensing[i]=false;retire_input(input_source(i));}
     if(midi_settings.value[FMER_MIDI_CLOCK_SOURCE] && external_running && have_clock && frame-last_clock>std::max(22050u,clock_period*8u)) {
         external_running=false;increment(midi_metrics.clock_timeouts);
         if(multi->running())checked(multi->stop(frame,track_sink()));
@@ -1320,7 +1389,19 @@ extern "C" void fmer_dsp_render(int32_t* stereo, uint32_t frames, uint32_t gain)
         uint32_t signature=multi->count_in_remaining()+8u*multi->record_armed();
         for(uint8_t t=0;t<4;++t)signature=signature*131u+multi->playing_step(t)+64u*multi->selected_pattern(t)+512u*multi->queued_pattern(t)+16384u*multi->launch_pending(t)+32768u*multi->track_stopped(t)+65536u*multi->song_row(t)+2097152u*multi->song_repeat(t)+67108864u*multi->song_live(t);
         if(signature!=multi_view_signature){multi_view_signature=signature;pattern_modified();}
-    }else if (sequencer->running()) checked(sequencer->advance(render_end, sink()));
+    }else if (sequencer->running()) {
+        if(arpeggiator->running()) {
+            while(true) {
+                const auto at=std::min(sequencer->next_event_frame(),arpeggiator->next_event_frame());
+                if(at>=render_end)break;
+                if(!sequencer->advance(at+1,sink()) || !arpeggiator->advance(at+1,sink())) {
+                    increment(performance_errors);break;
+                }
+            }
+            checked(arpeggiator->advance(render_end,sink()));
+        }
+        checked(sequencer->advance(render_end,sink()));
+    }
     else if (arpeggiator->running()) checked(arpeggiator->advance(render_end, sink()));
     if (old_playing != sequencer->selected_pattern() || old_queued != sequencer->queued_pattern()) pattern_modified();
     render_to(render_end); rendering = false;
@@ -1346,15 +1427,31 @@ extern "C" void fmer_dsp_render(int32_t* stereo, uint32_t frames, uint32_t gain)
     for(unsigned i=0;i<4;++i)output_metrics[i+1]=static_cast<uint32_t>(std::min(uint64_t{0xffffffffu},uint64_t{output_metrics[i+1]}+delta[i]));
     output_metrics[5]=std::max(output_metrics[5],static_cast<uint32_t>(std::min(65535.f,after.peak_input*32767.f)));
     output_metrics[6]=std::max(output_metrics[6],static_cast<uint32_t>(after.peak_output*32767.f));
-    const float scale = static_cast<float>(gain > 1024 ? 1024 : gain) * 16.0f;
-    for (uint32_t i=0;i<frames;++i) {
-        const float mixed=(quiet_frame[i]?0.f:scratch[i])+dry_bus[i];
-        const float sample = fmer::finite_float(mixed) ? std::clamp(mixed,-.98f,.98f) : 0.f;
-        output_metrics[6]=std::max(output_metrics[6],static_cast<uint32_t>(std::abs(sample)*32767.f));
-        if(mixed>.98f || mixed<-.98f)increment(output_metrics[1]);
-        const auto value = static_cast<int32_t>(sample * scale);
-        stereo[2*i] = stereo[2*i+1] = value;
+    const float target_gain = static_cast<float>(gain > 1024 ? 1024 : gain);
+    if (!output_gain_initialized) {
+        output_gain = output_gain_target = target_gain; output_gain_initialized = true;
     }
+    if (target_gain != output_gain_target) {
+        output_gain_target = target_gain;
+        output_gain_step = (target_gain - output_gain) / 256.f;
+        output_gain_remaining = 256;
+    }
+    // Every edit settles in 256 samples (5.8 ms), including small ADC changes.
+    // New edits retarget from the current value. Sample-counted slew is
+    // independent of callback boundaries and never adds or suppresses voices.
+    // Keep the steady path exact; zero reaches actual silence after the ramp.
+    // Split at the exact settling sample. The normal steady block computes its
+    // scale once, with no per-sample global gain load/store or ramp branch.
+    // Local metrics also avoid alias-dependent reloads through stereo output.
+#if defined(FMER_DEVICE) && !defined(_MSC_VER)
+    auto volatile publish_block=&publish_output;
+    publish_block(stereo,frames);
+#else
+    publish_output(stereo,frames);
+#endif
+    // Input clocks are handled before render(); their note starts belong to
+    // this same budget, not to the previous callback's remaining allowance.
+    attacks_this_block = 0;
 }
 extern "C" uint32_t fmer_dsp_active(void) { return synth ? synth->stats().active_voices : 0; }
 extern "C" void fmer_dsp_fx_activity(uint16_t out[6]) {
@@ -1364,7 +1461,7 @@ extern "C" void fmer_dsp_set_midi_output(fmer_dsp_midi_output_t output) {midi_ou
 extern "C" int fmer_dsp_set_midi_settings(const fmer_midi_settings_t* requested) {
     if(!fmer_midi_settings_valid(requested))return 0;
     if(!std::equal(requested->value,requested->value+8,midi_settings.value)) {
-        fmer_dsp_panic();midi_settings=*requested;have_clock=false;
+        fmer_dsp_panic();midi_settings=*requested;have_clock=false;clock_interval_known=false;
         sequencer->external_clock(requested->value[FMER_MIDI_CLOCK_SOURCE]!=0);
         multi->external_clock(requested->value[FMER_MIDI_CLOCK_SOURCE]!=0);
         arpeggiator->external_clock(requested->value[FMER_MIDI_CLOCK_SOURCE]!=0);
@@ -1375,20 +1472,17 @@ extern "C" void fmer_dsp_get_midi_settings(fmer_midi_settings_t* out) {if(out)*o
 extern "C" void fmer_dsp_midi_metrics(fmer_midi_metrics_t* out) {
     if(out){*out=midi_metrics;out->clock_period_frames=clock_period;out->external_running=external_running;}
 }
-extern "C" void fmer_dsp_midi_disconnected(void) {
-    // USB removal must not stop an independently powered instrument.
-    for(auto& owner:owners)if(owner.active && owner.source==1)owner.active=false;
-    synth->panic_source(1);sensing[0]=false;
-    if(controls.value[FMER_ARP_ENABLE]) {
-        for(uint32_t n=0;n<128;++n)if(!pitch_owned(static_cast<uint8_t>(n)))
-            checked(arpeggiator->note_off(static_cast<uint8_t>(n)));
-    }
-    std::fill_n(midi_owned,128,0);
-    if(midi_settings.value[FMER_MIDI_CLOCK_SOURCE]==1) {
+extern "C" void fmer_dsp_input_disconnected(uint8_t source) {
+    const auto input=input_index(source);if(!synth || input==255)return;
+    retire_input(source);sensing[input]=false;
+    for(auto& channel:midi_bank[input])channel[0]=channel[1]=0;
+    if(clock_input()==source) {
         external_running=false;have_clock=false;
         if(multi->running())checked(multi->stop(frame,track_sink()));
                 if(sequencer->running())checked(sequencer->stop(frame,sink()));
         if(arpeggiator->running())checked(arpeggiator->stop(frame,sink()));
+        recording=false;
     }
 }
+extern "C" void fmer_dsp_midi_disconnected(void) {fmer_dsp_input_disconnected(1);}
 

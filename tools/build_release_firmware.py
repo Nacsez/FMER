@@ -18,6 +18,8 @@ def build(candidate, out, loader_test, *, stage_only=False, toolchain_root=None,
         raise ValueError('Expected successful generic FMER candidate')
     if not stage_only and report.get('runtime',{}).get('kind')!='source-built-runtime':
         raise ValueError('Release promotion requires the reviewed source-built runtime')
+    if not report.get('experimental_ble'):
+        raise ValueError('736 revision 2 requires a --bluetooth-midi candidate; do not mislabel a radio-disabled build')
     for item in report['sources']+report['local_headers']:
         source=R/item['path']
         if not source.is_file():source=candidate_builder.FELUCCA/item['path']
@@ -29,8 +31,8 @@ def build(candidate, out, loader_test, *, stage_only=False, toolchain_root=None,
     flash=release.distribution_head(package_format)+build_public_image.application_region(app)
     raw=p.ufw(flash,ota,release.TARGET)
     modern=package_format==release.METADATA_FORMAT
-    filename='fmer735-compatible-r9.fwsc' if modern else 'fmer735-legacy-r1.fwsc'
-    if not modern:raise ValueError('735 requires the self-describing package format')
+    filename='fmer736-compatible-r2.fwsc' if modern else 'fmer736-legacy-r2.fwsc'
+    if not modern:raise ValueError('736 requires the self-describing package format')
     (out/filename).write_bytes(raw);(out/'app.bin').write_bytes(app)
     # The deployed file intentionally has no boot executable/identity. Supply the
     # simulated device's existing head separately to the independent C test.
@@ -40,7 +42,7 @@ def build(candidate, out, loader_test, *, stage_only=False, toolchain_root=None,
     if result.returncode or 'passed' not in result.stdout.lower():raise ValueError('Independent loader qualification failed; inspect loader-tests.json')
     sources=['tools/'+x+'.py' for x in ('release_firmware','fm1_flash_transport','fm1_package','hardware_bridge','unit_endpoints','companion_jobs','companion_stock','compatible_firmware','companion_transfer','companion_loadouts','companion_install_loadout')]+['host/firmware_compatibility.json']
     entry=dict(id=release.NEXT_PROFILE if modern else release.PROFILE,
-        title='FMER 735 · six voices / Spectrum',filename=filename,package_format=package_format,
+        title='FMER 736 · Bluetooth MIDI / Balanced',filename=filename,package_format=package_format,
         product=release.TARGET,origin_identity='compatible-FM-1',loader_identity=release.LOADER,
         origin_app_sha256=release.ORIGIN_SHA,record_address=0xE7F00,
         qualification='offline-qualified-first-install-preview',package_sha256=release.digest(raw),

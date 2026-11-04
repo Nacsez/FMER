@@ -18,4 +18,4 @@ if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--curation',type=Path);a=p.parse_args()
     value=build(json.loads(a.curation.read_text()) if a.curation else None)
     (sandbox.ROOT/'host/loadout_profiles.json').write_text(json.dumps(value,indent=2)+'\n',encoding='utf8')
-    print('Prepared 192 sounds and four 64-instrument profiles')
+    print(f'Prepared {len(value["sounds"])} sounds and {len(value["profiles"])} 64-instrument profiles')

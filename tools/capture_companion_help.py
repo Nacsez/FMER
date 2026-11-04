@@ -2,13 +2,16 @@
 from pathlib import Path
 from http.server import HTTPServer
 from unittest.mock import patch
-import json,threading
+import argparse,hashlib,json,threading
 from datetime import datetime,timezone
 import companion,sandbox
 from playwright.sync_api import sync_playwright
 R=sandbox.ROOT
-def main():
-    root=R/'artifacts/development-734/help-browser'/datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')
+def main(catalog=None):
+    import release_firmware
+    original_catalog=release_firmware.CATALOG
+    if catalog is not None:release_firmware.CATALOG=str(catalog.resolve(strict=True))
+    root=R/'artifacts/development-736-r2/help-browser'/datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')
     root.mkdir(parents=True,exist_ok=True);sandbox.OUTPUT=root/'renders'
     server=HTTPServer(('127.0.0.1',0),companion.handler_for(sandbox.find_executable('Release'),root/'isolated-library'))
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
@@ -39,5 +42,8 @@ def main():
             browser.close()
     finally:
         server.shutdown();server.server_close();thread.join()
-        (root/'report.json').write_text(json.dumps(dict(hardware_access=False,errors=errors,output='host/help/app-*.png'),indent=2))
-if __name__=='__main__':main()
+        (root/'report.json').write_text(json.dumps(dict(hardware_access=False,errors=errors,output='host/help/app-*.png',catalog_sha256=hashlib.sha256((R/release_firmware.CATALOG).read_bytes()).hexdigest(),scope='Actual browser; offline package admission only, not target or V16 migration qualification'),indent=2))
+        release_firmware.CATALOG=original_catalog
+        print(root)
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--catalog',type=Path,help='Optional isolated qualified catalog; does not modify the bundled catalog');main(parser.parse_args().catalog)

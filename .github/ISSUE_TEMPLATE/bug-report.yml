@@ -10,7 +10,7 @@ body:
     id: build
     attributes:
       label: Firmware and Companion versions
-      description: Include the full Companion footer version, such as 734 r5; the diagnostic export may show only 734.
+      description: Include the full Companion footer version, such as 736 r2; older diagnostic exports may omit the Companion revision.
   - type: dropdown
     id: area
     attributes:
@@ -24,14 +24,14 @@ body:
         - Arpeggiator
         - Sequencer or Song
         - Playing modes or navigation
-        - MIDI or USB audio
+        - MIDI, Bluetooth MIDI or USB audio
         - Battery or power
         - Other or unsure
   - type: textarea
     id: setup
     attributes:
       label: Setup
-      description: Windows version, starting firmware if installing, mode (1V/4V/4T), connections and clock source where relevant.
+      description: Windows version, starting firmware if installing, mode (1V/6V/4T), connections and clock source where relevant.
   - type: textarea
     id: reproduction
     attributes:
@@ -41,4 +41,4 @@ body:
     id: evidence
     attributes:
       label: Reviewed diagnostics or media
-      description: Optional Companion Beta feedback export (JSON or ZIP), screenshots or video. State whether data was lost or installation failed; do not try a force flash.
+      description: Optional Companion Feedback & support export (JSON or ZIP), screenshots or video. State whether data was lost or installation failed; do not try a force flash.

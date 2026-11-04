@@ -64,9 +64,10 @@ LINK_IDENTITY = "FM-1_731"
 REFINEMENT_IDENTITY = "FM-1_733"
 NAVIGATION_IDENTITY = "FM-1_734"
 POLYPHONY_IDENTITY = "FM-1_735"
+STABILITY_IDENTITY = "FM-1_736"
 WORKFLOW_IDENTITY = "FM-1_727"
 POLISH_IDENTITY = "FM-1_726"
-SYNC_IDENTITIES = (SYNC_IDENTITY,CLEANUP_IDENTITY,PREVIEW_IDENTITY,RELEASE_IDENTITY,POLISH_IDENTITY,WORKFLOW_IDENTITY,ROUTING_IDENTITY,DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY)
+SYNC_IDENTITIES = (SYNC_IDENTITY,CLEANUP_IDENTITY,PREVIEW_IDENTITY,RELEASE_IDENTITY,POLISH_IDENTITY,WORKFLOW_IDENTITY,ROUTING_IDENTITY,DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY)
 PROJECT_IDENTITIES = (PROJECT_IDENTITY,PERFORMANCE_IDENTITY,*SYNC_IDENTITIES)
 WORKSTATION_IDENTITIES = (WORKSTATION_IDENTITY,*PROJECT_IDENTITIES)
 OUTPUT_METRIC_IDENTITIES = (SHOWCASE_IDENTITY,TIMBRE_IDENTITY,VISUAL_IDENTITY,REACTIVE_IDENTITY,WORKSTATION_IDENTITY,*PROJECT_IDENTITIES)
@@ -180,6 +181,30 @@ def decimal_fields(frame, opcode):
     return [int(word) for word in words]
 
 
+STARTUP_FIELDS = ("schema", "loaded", "load_result", "dirty", "last_result", "saved_count",
+                  "wait_mask", "generation_low", "generation_high", "seen_generation", "seen_midi",
+                  "stable_ms", "last_attempt_ms")
+
+
+def startup_status_request():
+    """Read-only736r2 query. Older736 builds may not implement this opcode."""
+    return PREFIX + bytes([40, 247])
+
+
+def parse_startup_status(frame):
+    values = decimal_fields(frame, 40)
+    if (len(values) != len(STARTUP_FIELDS) or values[0] != 1 or
+            any(not 0 <= value <= 0xffffffff for value in values) or
+            values[1] > 1 or values[2] > 9 or values[3] > 1 or values[4] > 12 or values[6] > 127):
+        raise ValueError("Invalid736 startup checkpoint schema/range")
+    result = dict(zip(STARTUP_FIELDS, values))
+    result["generation"] = result["generation_low"] | result["generation_high"] << 32
+    result["waiting"] = [label for bit, label in enumerate(("store_unavailable", "playing_or_controls_held",
+                         "pending_events", "usb_audio_or_host", "bluetooth_active", "host_inspection", "audio_tail"))
+                         if result["wait_mask"] & 1 << bit]
+    return result
+
+
 def parse_output_metrics(frame):
     fields=decimal_fields(frame,27)
     if len(fields)!=7 or fields[0]!=1 or any(not 0<=v<=0xffffffff for v in fields) or fields[5]>65535 or fields[6]>32111:
@@ -188,9 +213,9 @@ def parse_output_metrics(frame):
 
 
 def parse_trace(frame, *, maximum_storage_action=5, allow_native_timing=False):
-    if type(maximum_storage_action) is not int or maximum_storage_action not in (5, 6, 10, 12):
+    if type(maximum_storage_action) is not int or maximum_storage_action not in (5, 6, 10, 12, 13):
         raise ValueError("Unsupported storage trace action limit")
-    if type(allow_native_timing) is not bool or (allow_native_timing and maximum_storage_action not in (10, 12)):
+    if type(allow_native_timing) is not bool or (allow_native_timing and maximum_storage_action not in (10, 12, 13)):
         raise ValueError("Native load timing requires explicit720 trace capability")
     fields = decimal_fields(frame, 5)
     if len(fields) < 5:
@@ -240,7 +265,7 @@ def parse_trace(frame, *, maximum_storage_action=5, allow_native_timing=False):
                 raise ValueError("Invalid storage result event")
             if aux in (8,9) and identifier>=16:
                 raise ValueError('Invalid project storage slot')
-            item.update(slot=identifier, result=value, action={1:"save",2:"load",3:"reset_defaults",4:"reset_user",5:"clear_user",6:"save_midi",7:"initialize_layout",8:"save_project",9:"load_project",10:"clear_projects",11:"save_fx_default",12:"reset_fx_default"}[aux])
+            item.update(slot=identifier, result=value, action={1:"save",2:"load",3:"reset_defaults",4:"reset_user",5:"clear_user",6:"save_midi",7:"initialize_layout",8:"save_project",9:"load_project",10:"clear_projects",11:"save_fx_default",12:"reset_fx_default",13:"startup_checkpoint"}[aux])
         elif kind == 10:
             if identifier >> 8 not in (4, 5) or identifier & 255 > 127 or not 0 <= value <= 127:
                 raise ValueError("Invalid admitted generated-note event")
@@ -352,7 +377,7 @@ class ReadOnlySession(transport.MidiSession):
         super().__init__(api, selected, journal)
 
     def authorize_backup_ack(self, token, raw, saved_path):
-        native = native_v12 if self.expected_identity == POLYPHONY_IDENTITY else native_v11 if self.expected_identity in (REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY) else native_v10 if self.expected_identity in (SONG_IDENTITY, LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY) else native_v9 if self.expected_identity in (ROUTING_IDENTITY,DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY) else native_v8 if self.expected_identity in (POLISH_IDENTITY,WORKFLOW_IDENTITY,ROUTING_IDENTITY,DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY) else native_v7 if self.expected_identity in SYNC_IDENTITIES else native_v6 if self.expected_identity == PERFORMANCE_IDENTITY else native_v5 if self.expected_identity == PROJECT_IDENTITY else native_v4 if self.expected_identity == WORKSTATION_IDENTITY else native_v3 if self.expected_identity in FX_IDENTITIES else native_v2 if self.expected_identity in ONBOARD_IDENTITIES else globals()["native"]
+        native = native_v12 if self.expected_identity in (POLYPHONY_IDENTITY,STABILITY_IDENTITY) else native_v11 if self.expected_identity in (REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY) else native_v10 if self.expected_identity in (SONG_IDENTITY, LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY) else native_v9 if self.expected_identity in (ROUTING_IDENTITY,DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY) else native_v8 if self.expected_identity in (POLISH_IDENTITY,WORKFLOW_IDENTITY,ROUTING_IDENTITY,DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY) else native_v7 if self.expected_identity in SYNC_IDENTITIES else native_v6 if self.expected_identity == PERFORMANCE_IDENTITY else native_v5 if self.expected_identity == PROJECT_IDENTITY else native_v4 if self.expected_identity == WORKSTATION_IDENTITY else native_v3 if self.expected_identity in FX_IDENTITIES else native_v2 if self.expected_identity in ONBOARD_IDENTITIES else globals()["native"]
         """Permit one exact metadata acknowledgement after validated disk readback."""
         if (not getattr(self, "native_ack_enabled", False) or self.expected_identity not in NATIVE_IDENTITIES or
                 self.verified_identity != self.expected_identity or token != getattr(self, "_native_pending_save_token", 0)):
@@ -362,15 +387,16 @@ class ReadOnlySession(transport.MidiSession):
         self._native_authorized_ack = native.backup_ack_request(token, int.from_bytes(raw[28:32], "little"))
 
     def _send(self, packet, purpose):
-        native = native_v12 if self.expected_identity == POLYPHONY_IDENTITY else native_v11 if self.expected_identity in (REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY) else native_v10 if self.expected_identity in (SONG_IDENTITY, LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY) else native_v9 if self.expected_identity in (ROUTING_IDENTITY,DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY) else native_v8 if self.expected_identity in (POLISH_IDENTITY,WORKFLOW_IDENTITY,ROUTING_IDENTITY,DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY) else native_v7 if self.expected_identity in SYNC_IDENTITIES else native_v6 if self.expected_identity == PERFORMANCE_IDENTITY else native_v5 if self.expected_identity == PROJECT_IDENTITY else native_v4 if self.expected_identity == WORKSTATION_IDENTITY else native_v3 if self.expected_identity in FX_IDENTITIES else native_v2 if self.expected_identity in ONBOARD_IDENTITIES else globals()["native"]
+        native = native_v12 if self.expected_identity in (POLYPHONY_IDENTITY,STABILITY_IDENTITY) else native_v11 if self.expected_identity in (REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY) else native_v10 if self.expected_identity in (SONG_IDENTITY, LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY) else native_v9 if self.expected_identity in (ROUTING_IDENTITY,DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY) else native_v8 if self.expected_identity in (POLISH_IDENTITY,WORKFLOW_IDENTITY,ROUTING_IDENTITY,DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY) else native_v7 if self.expected_identity in SYNC_IDENTITIES else native_v6 if self.expected_identity == PERFORMANCE_IDENTITY else native_v5 if self.expected_identity == PROJECT_IDENTITY else native_v4 if self.expected_identity == WORKSTATION_IDENTITY else native_v3 if self.expected_identity in FX_IDENTITIES else native_v2 if self.expected_identity in ONBOARD_IDENTITIES else globals()["native"]
         allowed = packet == device_protocol.IDENTITY_QUERY
         if not allowed and self.verified_identity == self.expected_identity and isinstance(packet, bytes):
             allowed = packet in (PREFIX + bytes([2, 247]), PREFIX + bytes([8, 247]))
+            if self.expected_identity == STABILITY_IDENTITY and packet == startup_status_request():allowed=True
             if self.expected_identity in OUTPUT_METRIC_IDENTITIES and packet==PREFIX+bytes([27,247]):allowed=True
             if self.expected_identity in WORKSTATION_IDENTITIES and packet==PREFIX+bytes([28,247]):allowed=True
             if self.expected_identity in MIDI_IDENTITIES and packet==PREFIX+bytes([25,247]):allowed=True
             if self.expected_identity in (PERFORMANCE_IDENTITY,*SYNC_IDENTITIES) and packet==PREFIX+bytes([31,247]):allowed=True
-            if self.expected_identity in (LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY) and packet==PREFIX+bytes([33,247]):allowed=True
+            if self.expected_identity in (LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY) and packet==PREFIX+bytes([33,247]):allowed=True
             if self.expected_identity in ONBOARD_IDENTITIES and packet == PREFIX + bytes([21, 247]):
                 allowed = True
             if self.expected_identity in LED_IDENTITIES and packet == PREFIX + bytes([12, 247]):
@@ -610,6 +636,29 @@ class BatteryTelemetry:
         return self.latest
 
 
+class StartupTelemetry:
+    """Opt-in read-only probe; one unsupported reply timeout per connection.
+
+    Polling intentionally holds automatic writes while inspecting. Explicit SAVE
+    still checkpoints; stop polling to observe autonomous idle checkpointing.
+    """
+    def __init__(self, journal):
+        self.journal=journal;self.supported=None;self.next_due=0.;self.latest=None
+
+    def poll(self, session, now):
+        if self.supported is False or now < self.next_due:return self.latest
+        session._send(startup_status_request(), "recorder_startup_status")
+        frame=session.read(2.0)
+        if frame is None:
+            if self.supported:raise Disconnected("Previously supported startup telemetry timed out")
+            self.supported=False
+            self.journal.record("startup_telemetry_unavailable", reason="This736 build does not answer the optional checkpoint query")
+            return None
+        self.latest=parse_startup_status(frame);self.supported=True;self.next_due=now+5.0
+        self.journal.record("startup_status", **self.latest)
+        return self.latest
+
+
 def performance_metrics(session, journal):
     result = parse_performance(request(session, PREFIX + bytes([8, 247]), "recorder_performance_read"),
                                maximum_pitch=129 if getattr(session,'expected_identity',None) in WORKSTATION_IDENTITIES else 128,pattern_banks=16 if getattr(session,'expected_identity',None) in PROJECT_IDENTITIES else 8)
@@ -634,7 +683,7 @@ def control_snapshot(session, journal, *, identity=IDENTITY):
     for start in range(0, count, 24):
         values.extend(parse_controls(request(session, controls_request(start, count=count), "recorder_controls_read"), start,
                                      parameter_count=count,fx=identity in FX_IDENTITIES,
-                                     workstation=identity in WORKSTATION_IDENTITIES,projects=identity in PROJECT_IDENTITIES,six_voice=identity==POLYPHONY_IDENTITY,sync=identity in SYNC_IDENTITIES,polish=identity in (POLISH_IDENTITY,WORKFLOW_IDENTITY,ROUTING_IDENTITY,DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY)))
+                                     workstation=identity in WORKSTATION_IDENTITIES,projects=identity in PROJECT_IDENTITIES,six_voice=identity in (POLYPHONY_IDENTITY,STABILITY_IDENTITY),sync=identity in SYNC_IDENTITIES,polish=identity in (POLISH_IDENTITY,WORKFLOW_IDENTITY,ROUTING_IDENTITY,DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY)))
     after = performance_metrics(session, journal)
     same_epoch = after["uptime_ms"] >= before["uptime_ms"] and after["trace_newest"] >= before["trace_newest"]
     journal.record("control_snapshot", values=values, count=len(values),
@@ -664,7 +713,7 @@ class NativeBackupService:
         self.committed = None
 
     def poll(self, session, now):
-        native = native_v12 if self.identity == POLYPHONY_IDENTITY else native_v11 if self.identity in (REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY) else native_v10 if self.identity in (SONG_IDENTITY, LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY) else native_v9 if self.identity in (ROUTING_IDENTITY,DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY) else native_v8 if self.identity in (POLISH_IDENTITY,WORKFLOW_IDENTITY,ROUTING_IDENTITY,DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY) else native_v7 if self.identity in SYNC_IDENTITIES else native_v6 if self.identity == PERFORMANCE_IDENTITY else native_v5 if self.identity == PROJECT_IDENTITY else native_v4 if self.identity == WORKSTATION_IDENTITY else native_v3 if self.identity in FX_IDENTITIES else native_v2 if self.identity in ONBOARD_IDENTITIES else globals()["native"]
+        native = native_v12 if self.identity in (POLYPHONY_IDENTITY,STABILITY_IDENTITY) else native_v11 if self.identity in (REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY) else native_v10 if self.identity in (SONG_IDENTITY, LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY) else native_v9 if self.identity in (ROUTING_IDENTITY,DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY) else native_v8 if self.identity in (POLISH_IDENTITY,WORKFLOW_IDENTITY,ROUTING_IDENTITY,DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY) else native_v7 if self.identity in SYNC_IDENTITIES else native_v6 if self.identity == PERFORMANCE_IDENTITY else native_v5 if self.identity == PROJECT_IDENTITY else native_v4 if self.identity == WORKSTATION_IDENTITY else native_v3 if self.identity in FX_IDENTITIES else native_v2 if self.identity in ONBOARD_IDENTITIES else globals()["native"]
         state = native.parse_status(request(session, native.status_request(), "recorder_native_status_read"))
         self.journal.record("native_status", **state)
         token = state["save_token"]
@@ -787,11 +836,12 @@ def source_pins(package=None, *, identity=IDENTITY):
     if identity in NATIVE_IDENTITIES:
         names += ["tools/fm1_native_state.py", "firmware/fm1/native_state.h", "tools/fm1_native_state_v2.py", "firmware/fm1/onboard_store.h", "firmware/fm1/preset_store.h",
                   "core/factory_presets.hpp", "core/factory_presets.cpp"]
+    if identity==STABILITY_IDENTITY:names += ["tools/fm1_native_bridge_v29.py","tools/fm1_native_state_v12.py"]
     if identity==POLYPHONY_IDENTITY:names += ["tools/fm1_native_bridge_v28.py","tools/fm1_native_state_v12.py"]
     if identity==NAVIGATION_IDENTITY:names += ["tools/fm1_native_bridge_v27.py"]
-    if identity in (REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY):names += ["tools/fm1_native_bridge_v26.py","tools/fm1_native_state_v11.py"]
-    if identity in (SONG_IDENTITY, LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY):names += ["tools/fm1_native_bridge_v24.py","tools/fm1_native_state_v10.py"]
-    if identity in (DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY):names += ["tools/fm1_native_bridge_v23.py","tools/fm1_native_state_v9.py","tools/fm1_native_state_v8.py"]
+    if identity in (REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY):names += ["tools/fm1_native_bridge_v26.py","tools/fm1_native_state_v11.py"]
+    if identity in (SONG_IDENTITY, LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY):names += ["tools/fm1_native_bridge_v24.py","tools/fm1_native_state_v10.py"]
+    if identity in (DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY):names += ["tools/fm1_native_bridge_v23.py","tools/fm1_native_state_v9.py","tools/fm1_native_state_v8.py"]
     if identity == ROUTING_IDENTITY:names += ["tools/fm1_native_bridge_v22.py","tools/fm1_native_state_v9.py","tools/fm1_native_state_v8.py"]
     if identity in (POLISH_IDENTITY,WORKFLOW_IDENTITY):names += ["tools/fm1_native_bridge_v20.py","tools/fm1_native_state_v8.py"]
     if identity == RELEASE_IDENTITY:names += ["tools/fm1_native_bridge_v19.py","tools/fm1_native_state_v7.py"]
@@ -851,8 +901,10 @@ def load_checkpoint(directory, *, identity=IDENTITY):
 
 
 def capture(api, journal, *, duration=600.0, stop_file=None, prior_state=None, clock=time.monotonic,
-            sleep=time.sleep, max_reconnects=30, identity=IDENTITY, native_backup_directory=None,battery_telemetry=False):
+            sleep=time.sleep, max_reconnects=30, identity=IDENTITY, native_backup_directory=None,battery_telemetry=False,startup_telemetry=False):
     require_identity(identity)
+    if startup_telemetry and identity != STABILITY_IDENTITY:
+        raise ValueError("Startup telemetry requires explicit736 firmware")
     if battery_telemetry and identity not in WORKSTATION_IDENTITIES:
         raise ValueError('Battery telemetry requires explicit719 or720 firmware')
     if native_backup_directory is not None and identity not in NATIVE_IDENTITIES:
@@ -875,6 +927,7 @@ def capture(api, journal, *, duration=600.0, stop_file=None, prior_state=None, c
     native_service = NativeBackupService(journal, native_backup_directory, identity)
     native_status = None
     battery_service = None
+    startup_service = None
     def stopping():
         return (duration is not None and clock() - start >= duration) or (stop_file is not None and Path(stop_file).exists())
     try:
@@ -885,6 +938,7 @@ def capture(api, journal, *, duration=600.0, stop_file=None, prior_state=None, c
                                                  allow_native_backup_ack=native_backup_directory is not None)
                     pattern_revision = pattern_epoch = None
                     battery_service=BatteryTelemetry(journal) if battery_telemetry else None
+                    startup_service=StartupTelemetry(journal) if startup_telemetry else None
                     tracker.endpoint_signature = signature
                     if gap_started is not None:
                         journal.record("connection_gap_end", seconds=clock() - gap_started, retries=reconnects,
@@ -904,7 +958,7 @@ def capture(api, journal, *, duration=600.0, stop_file=None, prior_state=None, c
                     backlog = False
                     for _ in range(8):  # At most48 events per turn; diagnostics retain service.
                         batch = parse_trace(request(session, trace_request(tracker.cursor), "recorder_trace_read"),
-                                            maximum_storage_action=12 if identity in (DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY) else 10 if identity in PROJECT_IDENTITIES else 6 if identity in MIDI_IDENTITIES else 5,
+                                            maximum_storage_action=13 if identity==STABILITY_IDENTITY else 12 if identity in (DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY) else 10 if identity in PROJECT_IDENTITIES else 6 if identity in MIDI_IDENTITIES else 5,
                                             allow_native_timing=identity in PROJECT_IDENTITIES)
                         backlog = tracker.accept(batch)
                         if not backlog or stopping():
@@ -914,9 +968,10 @@ def capture(api, journal, *, duration=600.0, stop_file=None, prior_state=None, c
                     latest = diagnostics(session, journal)
                     metrics = performance_metrics(session, journal)
                     if battery_service is not None:battery_service.poll(session,clock())
+                    if startup_service is not None:startup_service.poll(session,clock())
                     if identity in OUTPUT_METRIC_IDENTITIES:
                         journal.record("output_metrics",**parse_output_metrics(request(session,PREFIX+bytes([27,247]),"recorder_output_metrics")))
-                    if identity in (LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY):
+                    if identity in (LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY):
                         from fm1_native_bridge_v25 import parse_usb_link,usb_link_request
                         journal.record("usb_link_status",**parse_usb_link(request(session,usb_link_request(),"recorder_usb_link")))
                     if identity in MIDI_IDENTITIES:
@@ -924,6 +979,8 @@ def capture(api, journal, *, duration=600.0, stop_file=None, prior_state=None, c
                         if identity in (PERFORMANCE_IDENTITY,*SYNC_IDENTITIES):
                             from fm1_native_bridge_v15 import parse_midi_status,parse_usb_audio,usb_audio_request
                             journal.record("usb_audio_status",**parse_usb_audio(request(session,usb_audio_request(),"recorder_usb_audio")))
+                        if identity==STABILITY_IDENTITY:
+                            from fm1_native_bridge_v29 import parse_midi_status
                         journal.record("midi_status",**parse_midi_status(request(session,midi_status_request(),"recorder_midi_status")))
                     if identity in LED_IDENTITIES:
                         leds = led_state(session, journal, identity=identity)
@@ -937,15 +994,18 @@ def capture(api, journal, *, duration=600.0, stop_file=None, prior_state=None, c
                                 from fm1_native_bridge_v4 import parse_storage_status
                             if identity in PROJECT_IDENTITIES:
                                 from fm1_native_bridge_v14 import parse_storage_status
-                            if identity in (DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY):
+                            if identity in (DEFAULTS_IDENTITY,SONG_IDENTITY,LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY):
                                 from fm1_native_bridge_v23 import parse_storage_status
-                                if identity in (SONG_IDENTITY, LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY):
+                                if identity in (SONG_IDENTITY, LINK_IDENTITY,REFINEMENT_IDENTITY,NAVIGATION_IDENTITY,POLYPHONY_IDENTITY,STABILITY_IDENTITY):
                                     from fm1_native_bridge_v24 import parse_storage_status
+                            if identity==STABILITY_IDENTITY:
+                                from fm1_native_bridge_v29 import parse_storage_status
                             storage = parse_storage_status(request(session, PREFIX+bytes([21,247]), "recorder_storage_status"))
                             journal.record("storage_status", **storage)
                     journal.status(phase="capturing", elapsed_seconds=clock() - start,
                                    trace=tracker.state(), diagnostics=latest, performance=metrics, leds=leds,
                                    battery=battery_service.latest if battery_service is not None else None,
+                                   startup=startup_service.latest if startup_service is not None else None,
                                    native=native_status, native_backup_enabled=native_backup_directory is not None)
                     next_diag = clock() + 1.0
                 if now >= next_controls and not stopping():
@@ -994,7 +1054,7 @@ def capture(api, journal, *, duration=600.0, stop_file=None, prior_state=None, c
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--firmware", choices=("704", "705", "706", "707", "708", "709", "710", "711", "712", "713", "714", "715", "716", "717", "718", "719", "720", "721", "722", "723", "724", "725", "726", "727", "728", "729", "730", "731", "733", "734", "735"), default="735", help="Exact expected identity; no automatic version substitution")
+    parser.add_argument("--firmware", choices=("704", "705", "706", "707", "708", "709", "710", "711", "712", "713", "714", "715", "716", "717", "718", "719", "720", "721", "722", "723", "724", "725", "726", "727", "728", "729", "730", "731", "733", "734", "735", "736"), default="736", help="Exact expected identity; no automatic version substitution")
     parser.add_argument("--native-backup-directory", type=Path,
                         help="707/708 opt-in SAVE-to-PC: complete host files and metadata acknowledgements; no musical/flash writes")
     parser.add_argument("--duration", type=float, default=600.0, help="Seconds; 0 requires --stop-file")
@@ -1005,6 +1065,7 @@ def main(argv=None):
     parser.add_argument("--segment-mib", type=int, default=8)
     parser.add_argument("--segments", type=int, default=32)
     parser.add_argument("--wire-log",action="store_true",help="Also retain every raw MIDI request/reply and empty trace poll")
+    parser.add_argument('--startup-telemetry',action='store_true',help='736r2 opt-in read-only startup checkpoint status; inspection postpones automatic writes')
     parser.add_argument('--battery-telemetry',action='store_true',help='719 opt-in cached ADC logging every5s; older719 may reject the first probe')
     args = parser.parse_args(argv)
     identity = require_identity("FM-1_" + args.firmware)
@@ -1026,6 +1087,7 @@ def main(argv=None):
               "native_backup_directory": str(args.native_backup_directory.resolve()) if args.native_backup_directory else None,
               "metadata_acknowledgements": args.native_backup_directory is not None,
               "battery_telemetry_requested":args.battery_telemetry,
+              "startup_telemetry_requested":args.startup_telemetry,
               "requested_duration": args.duration, "retention": "stop at capacity; never delete old evidence",
               "start_pins": pins, "resume_from": str(args.resume_from) if args.resume_from else None}
     try:
@@ -1043,7 +1105,7 @@ def main(argv=None):
         journal.status(phase="starting", trace=prior)
         report.update(capture(hardware_bridge.WinMM(), journal, duration=args.duration or None,
                               stop_file=args.stop_file, prior_state=prior, identity=identity,
-                              native_backup_directory=args.native_backup_directory,battery_telemetry=args.battery_telemetry))
+                              native_backup_directory=args.native_backup_directory,battery_telemetry=args.battery_telemetry,startup_telemetry=args.startup_telemetry))
     except DiskBudgetReached as error:
         report.update(status="stopped", reason="disk_budget", error=str(error))
     except KeyboardInterrupt:

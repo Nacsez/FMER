@@ -13,22 +13,23 @@ enum class ReverbModel : std::uint8_t { room, plate, hall, cloud };
 enum class DelayModel : std::uint8_t { clean, warm };
 
 // Original FMER effects, not a stock/Baud preset or DSP compatibility format.
-// Zero amounts bypass a stage exactly. Filter bypass is LP at20000Hz and Q0.
+// Zero amounts bypass a stage exactly after the bounded 256-sample control-edit
+// bridge. Fresh/reset bypass is immediate. Filter bypass is LP at20000Hz and Q0.
 struct EffectParameters {
     float drive{0.0f};                 // 0..1, soft clipping amount/gain
     float chorus{0.0f};                // 0..1 intensity, dry/wet mix0..50%
     float delay{0.0f};                 // 0..1 send return; preserves dry, adds up to .68 wet
     float delay_ms{250.0f};            // 20..1000
     float feedback{0.35f};             // 0..0.85
-    float reverb{0.0f};                // 0..1 send return; preserves dry, adds up to .68 wet
+    float reverb{0.0f};                // 0..1 send return; preserves dry, adds up to .82 wet
     float cutoff_hz{20000.0f};         // 20..20000; bypass only LP with zero resonance
     float phaser{0.0f};                // 0..1 intensity, dry/wet mix0..50%
     float chorus_rate_hz{0.35f};       // 0.1..1
     float chorus_depth{0.5f};          // 0..1
     float phaser_rate_hz{0.7f};        // 0.5..6
     float phaser_depth{0.5f};          // 0..1
-    float reverb_decay{0.5f};          // 0..1, nominal low-frequency T60 .3..8 seconds
-    float resonance{0.0f};            // 0..1, Q .707..10; independent of VA voice filter
+    float reverb_decay{0.5f};          // 0..1, nominal T60 .3..8s, Hall9.54s/Cloud11.85s
+    float resonance{0.0f};            // 0..1, Q .707..14; independent of VA voice filter
     FilterMode filter_mode{FilterMode::low_pass};
     ReverbModel reverb_model{ReverbModel::room};
     DelayModel delay_model{DelayModel::clean};

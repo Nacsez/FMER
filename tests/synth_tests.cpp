@@ -87,6 +87,24 @@ void basics_and_pitch() {
     require(synth.stats().active_voices == 0, "panic frees voices");
 }
 
+void independent_synth_table_lifetime() {
+    // Tables initialize before the first note, including callers which use
+    // construction directly. Later construction/reset must not disturb a
+    // voice rendering in another instance.
+    fmer::Synth reference, actual;
+    for (auto* synth : {&reference, &actual}) {
+        require(synth->set_engine(fmer::SynthEngine::va), "VA engine accepted");
+        fmer::VaParameters voice;
+        voice.waveform=fmer::VaWaveform::saw;voice.attack_ms=0;voice.sustain=.7f;
+        require(synth->set_va_parameters(voice), "VA lifetime fixture accepted");
+        synth->note_on(0, 127, 93);
+    }
+    require(render(reference, 137)==render(actual,137), "Constructed synth initializes pitch before first note");
+    fmer::Synth later;
+    require(later.init() && later.init(), "Repeated independent initialization accepted");
+    require(render(reference, 701, 1)==render(actual,701,127), "Other instances cannot change an active destination pitch");
+}
+
 void direct_msfa_reference() {
     // Compare the host adapter with a separate, direct MSFA invocation. This
     // verifies packing, transpose, LFO, controllers and gain at the boundary;
@@ -535,6 +553,39 @@ void live_program_lfo_gate() {
     }
 }
 
+void va_live_lfo_toggle_chunking() {
+    for(unsigned wave=0;wave<5;++wave)for(bool parts:{false,true}) {
+        fmer::Synth whole,split,dry;
+        fmer::PartParameters part;part.engine=fmer::SynthEngine::va;
+        part.va.waveform=static_cast<fmer::VaWaveform>(wave);
+        part.va.lfo_depth_cents=100;part.va.lfo_rate_hz=7.3f;
+        part.va.attack_ms=0;part.va.decay_ms=0;part.va.sustain=.75f;
+        part.lfo_enabled=false;
+        for(auto* s:{&whole,&split,&dry}) {
+            s->set_parts_enabled(parts);
+            if(parts)s->configure_part(0,part);
+            else{s->set_engine(part.engine);s->set_va_parameters(part.va);s->set_lfo_enabled(false);}
+        }
+        auto zero=part;zero.va.lfo_depth_cents=0;
+        if(parts)dry.configure_part(0,zero);else dry.set_va_parameters(zero.va);
+        for(auto* s:{&whole,&split,&dry}) {
+            if(parts)s->part_note_on(0,0,55,100,4);else s->note_on(0,55,100,3);
+        }
+        const auto before=render(whole,10003,257),before_split=render(split,10003,1),unmodulated=render(dry,10003,73);
+        require(before==before_split && before==unmodulated,"disabled VA LFO is exactly dry across all waveforms and modes");
+        for(unsigned transition=0;transition<6;++transition) {
+            part.lfo_enabled=transition%2==0;
+            for(auto* s:{&whole,&split}) {
+                if(parts)s->configure_part(0,part);else s->set_lfo_enabled(part.lfo_enabled);
+            }
+            const auto a=render(whole,4097,257),b=render(split,4097,1);
+            require(a==b,"live VA LFO fade and phase are independent of render partitions");
+            require(whole.stats().note_ons==1 && whole.stats().active_voices==1 && !whole.stats().retriggers,
+                    "live VA LFO toggles preserve the held voice without retriggering");
+        }
+    }
+}
+
 void four_reserved_parts() {
     fmer::Synth synth, reference;
     fmer::PartParameters p;
@@ -825,10 +876,32 @@ void replacement_continuity_and_chunking() {
     require(std::abs(a[0]-b[0])<.003f,"capacity steal removes the abrupt old-voice drop");
 }
 
+void midi_level_continuity() {
+    for(auto engine:{fmer::SynthEngine::fm,fmer::SynthEngine::va})for(auto cc:{7u,11u}) {
+        fmer::Synth reference,whole,split;fmer::VaParameters p;
+        p.waveform=fmer::VaWaveform::sine;p.attack_ms=0;p.decay_ms=0;p.sustain=1;
+        p.cutoff_hz=18000;p.resonance=0;
+        for(auto* s:{&reference,&whole,&split}) {
+            require(s->set_patch(quick_patch())&&s->set_engine(engine)&&s->set_va_parameters(p),"MIDI gain fixture accepted");
+            s->set_lfo_enabled(false);s->note_on(0,45,100);render(*s,3031);
+        }
+        for(auto* s:{&whole,&split})s->control_change(0,static_cast<std::uint8_t>(cc),0);
+        const auto dry=render(reference,4096),a=render(whole,4096,128),b=render(split,4096,1);
+        require(a==b,"MIDI volume/expression smoothing is independent of render chunks");
+        require(std::abs(a[0]-.996f*dry[0])<.000001f,"MIDI gain changes begin with one small slew step");
+        require(std::all_of(a.begin()+3000,a.end(),[](float v){return v==0;}),"MIDI gain settles to exact silence");
+        whole.control_change(0,static_cast<std::uint8_t>(cc),127);
+        const auto restored=render(whole,4096),expected=render(reference,4096);
+        for(unsigned i=3000;i<4096;++i)require(restored[i]==expected[i],"MIDI gain restoration preserves oscillator and envelope trajectory");
+    }
+}
+
 int main() {
     try {
         replacement_continuity_and_chunking();
+        midi_level_continuity();
         basics_and_pitch();
+        independent_synth_table_lifetime();
         direct_msfa_reference();
         exhaustive_sine_and_kernel_reference();
         release_and_pedal();
@@ -839,6 +912,7 @@ int main() {
         bounded_voice_budget(); mixed_voice_chunk_order(); va_pitch_extremes();
         va_vibrato_and_generated_sustain(); activity_snapshots(); fm_amplitude_modulation();
         live_program_lfo_gate();
+        va_live_lfo_toggle_chunking();
         four_reserved_parts();part_mixer_and_validation();part_mixer_matches_sample_recurrence();
         mono_glide_pitch_and_contours();glide_modes_fixed_operators_and_parts();
         parts_and_glide_do_not_allocate();

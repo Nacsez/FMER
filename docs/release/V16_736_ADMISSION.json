@@ -1,0 +1,231 @@
+{
+  "schema": 1,
+  "release": "FMER736 revision2",
+  "qualification_method": "composed",
+  "source_scope": {
+    "identity": "FM-1_016",
+    "identity_alone_sufficient": false,
+    "code_prefix_bytes": 692224,
+    "code_prefix_sha256": "078d427cf60f2ff34a7a1f517d4caccd69e22f89b437c7a33c99c15013e261e6",
+    "full_backup_bytes": 1048576,
+    "matching_backup_passes_required": 2,
+    "variable_saved_data_allowed": true
+  },
+  "source_helper": {
+    "upstream": "jvitkauskas/m-bootloader",
+    "commit": "64b74d009e6d21fe85ca60754b7c01d438214804",
+    "license": "MIT",
+    "binary_sha256": "7286e044586ba693d0c3bacd4a05aa44cee090dd30c085caebe0db8421000794",
+    "binary_bytes": 5908,
+    "vendor_binary_bundled": false
+  },
+  "protected_intervals": [
+    [
+      0,
+      16384
+    ],
+    [
+      602112,
+      618496
+    ],
+    [
+      917504,
+      1048576
+    ]
+  ],
+  "application_interval": [
+    16384,
+    602112
+  ],
+  "initialized_fmer_journal_interval": [
+    618496,
+    917504
+  ],
+  "storage_policy": "Explicitly initialize FMER storage only after full-ROM backup and review; V16 musical data is archived, not converted.",
+  "offline_writer_cases": {
+    "full_mutations": 2477,
+    "sector_steps": 189,
+    "final_header_body_corruption_refuses_publication": true,
+    "lost_final_crc_acknowledgment_has_readonly_diagnosis": true,
+    "no_automatic_write_retry": true
+  },
+  "scope_limits": {
+    "direct_v16_to_final_payload_rom_transfer_physically_exercised": false,
+    "physical_power_loss_or_torn_flash_recovery_qualified": false,
+    "arbitrary_bootloader_compatible": false,
+    "universal_unbrick_supported": false,
+    "stock_v15_under_preserved_v16_boot_qualified": false,
+    "alternate_admin_account_uac_usability_qualified": false,
+    "source_helper_clock_is_audio_clock_claim": false
+  },
+  "status": "qualified_composed",
+  "install_qualified": true,
+  "target": {
+    "package_sha256": "fe4fbc63f3b93f7e349e55e2cc10e0782945a2d982da68c3448a8e8cf23cab79",
+    "elf_sha256": "06b2c57ad892299772f8cd58bf389752fd6da8e3231a565c64d11405ac410357",
+    "flash_sha256": "60a3cbc38915b801383d42f1dc773aaacd328dd3fdff8e5f9026c901c5a52514"
+  },
+  "explanation": "Composed qualification: a physical source-built-helper V16-to-intermediate-E transaction was verified and cold-started with the original V16 boot region preserved. Subsequent ordinary updater installations include the exact final P payload. Its typed ROM writer plan was independently simulated; a direct physical V16-to-P ROM transaction was not exercised.",
+  "source_profile_update_pending": false,
+  "pending_release_gates": {},
+  "measured_runtime": {
+    "unchanged_cpu_reserve_gate_us": 2177,
+    "long_capture": {
+      "seconds": 600.0036281179139,
+      "per_unit_peak_us": [
+        2066,
+        2163
+      ],
+      "sent_clocks": 32355,
+      "received_clocks": 32355,
+      "unforced_tail_seconds_minimum": 60.92773299998953,
+      "functional_pass": true,
+      "cpu_reserve_pass": true,
+      "original_state_restored": true
+    },
+    "physical_cold_recall": {
+      "units": 2,
+      "original_musical_state_preserved": true,
+      "both_clock_paths_qualified": true
+    }
+  },
+  "evidence_completed": {
+    "physical_v16_to_intermediate_and_cold_start": true,
+    "exact_final_writer_simulation": true,
+    "exact_final_source_reproduction": true,
+    "exact_final_offline_checks": true,
+    "menu": true,
+    "mixed": true,
+    "short": true,
+    "ordinary_final_update_and_full_preservation": true,
+    "final_connected_long": true,
+    "final_physical_cold_recall": true
+  },
+  "limitations": [
+    "Only the exact reviewed V16 source-code/boot layout is admitted; matching identity alone is insufficient.",
+    "Two complete matching ROM reads and same-unit preimage verification precede explicit storage initialization.",
+    "V16 instruments, projects and settings remain archived in the private ROM backup; they are not converted to FMER library items.",
+    "No stock V16 executable or patch-bank redistribution rights are established; no vendor binary or private ROM is bundled.",
+    "No physical torn-flash/power-loss recovery, general unbrick, arbitrary bootloader or V15-under-retained-V16-boot qualification.",
+    "Bluetooth MIDI supports one peer. Bluetooth audio, three-or-more groups, universal PC/other-firmware interoperability and wireless Companion transfer are unsupported.",
+    "Bounded initial connection attempts are permitted; success does not establish universal radio reliability or exact musical clock jitter.",
+    "Current, temperature, battery endurance and electrical PLL-lock qualification are not claimed.",
+    "Final packaging, portable rehearsal, source export and release publication are separate checks."
+  ],
+  "privacy": "Only public source/package hashes, opaque hashes of reviewed evidence and sanitized aggregate outcomes. Private ROM digests, unit labels, USB paths, radio addresses, patch contents and private artifact paths are excluded.",
+  "public_source_sha256": {
+    "fm1_rom_source.py": "12429eb41f63bba4cfbfde46aa54502f2c13c453928ed0d08b7cd588fc274c4c",
+    "fm1_rom_source_backup.py": "0ea4482e840e49af83e078209e6a968786ab1f5cb013ee40bfbb3fd2b1bc820b",
+    "fm1_rom_source_write.py": "b46923734cc20382db1e7bbacb77bd2b6de10037c5fe85a404bd2c106796aad1",
+    "fm1_rom_migration_recovery.py": "f22b8f74cb3368f197ec93f5b8e0deda9b16bda9be3ed71483e1031ea3dd673c",
+    "fm1_v16_source_profile.py": "80bac81af0fe3c1557a7df99fb574d997f2948e5c0953999a170bd67712f245f",
+    "fm1_v16_migration_plan.py": "2264aa11fb56fa0dbf53f3825f635b8609c47b96a91a43a9cf217f26cb531300",
+    "clock_boot.h": "81c3a86771675a6018802e78846b2566ae99c193eef2b7709eb0177d943a6812",
+    "CLOCK_PROVENANCE.json": "d38dd891d36ab874bf04904ecdcc83d97cf7fc8a3da1b17586e4cc6cba364cfa",
+    "fm1_clock_boot.py": "fbe164af6758d9127ecac9b846d827e6e785a1b976bf65f2aa21672edda0bc89"
+  },
+  "sanitized_evidence": {
+    "template": {
+      "sha256": "2867e14eb6db87e65b31ecd705ba4fcbcdd3a8db568857c60d689cb8ec6671e2"
+    },
+    "historical_migration": {
+      "sha256": "040c8d160dd01b40ba48ab5d5436a7706679a4791f82d562e3e1da2e087adbbe"
+    },
+    "historical_cold": {
+      "sha256": "856abf9ccf13e989262748ae12f2897ff80fe0ab8eafc7084f3cd7cb7c20c621"
+    },
+    "historical_clock_cold": {
+      "sha256": "13649381290a5e3898dfd7732a3c416f2c75d8be1a0086a77ab06ced9730d034"
+    },
+    "migration_simulation": {
+      "sha256": "0fd6adeda2e60953a99e77307ea2df328eca29e03f4fb563868ef82bf8c4c6f3"
+    },
+    "migration_review": {
+      "sha256": "55d575d05fb0d1160d123274d9babaa4d6fb4b31a198596e46dbdbb8d191b019"
+    },
+    "linked_review": {
+      "sha256": "4b8bc08d4c3cbcee94a37cba3388ef8ad63d773bcd1453024c268d7e5fef5d2a"
+    },
+    "source_reproduction": {
+      "sha256": "b9659b02951b08bd2d61d2a72f03cac0cecf79fb1c310789a39b8bc66fc71b8e"
+    },
+    "offline_checks": {
+      "sha256": "40654b3c1634a226555e9edff29b0afaf26673064ffca2b07acb17dd76959497"
+    },
+    "promoter_review": {
+      "sha256": "c7651d5d93550b25e2633a7d32ca19008cbb9e4f1abcd3ada791bf8d24216735"
+    },
+    "legacy_boot_handoff": {
+      "sha256": "25499745190ccecd834066d532ea59d32b50d3466b3901e0c6ec72b52059b900"
+    },
+    "retained_boot_handoff": {
+      "sha256": "c927aebd8030a9efa2b78ed6e8598a1556e0f3492d6885fcbc8651a58b309c63"
+    },
+    "public_source_fm1_rom_source.py": {
+      "sha256": "12429eb41f63bba4cfbfde46aa54502f2c13c453928ed0d08b7cd588fc274c4c"
+    },
+    "public_source_fm1_rom_source_backup.py": {
+      "sha256": "0ea4482e840e49af83e078209e6a968786ab1f5cb013ee40bfbb3fd2b1bc820b"
+    },
+    "public_source_fm1_rom_source_write.py": {
+      "sha256": "b46923734cc20382db1e7bbacb77bd2b6de10037c5fe85a404bd2c106796aad1"
+    },
+    "public_source_fm1_rom_migration_recovery.py": {
+      "sha256": "f22b8f74cb3368f197ec93f5b8e0deda9b16bda9be3ed71483e1031ea3dd673c"
+    },
+    "public_source_fm1_v16_migration_plan.py": {
+      "sha256": "2264aa11fb56fa0dbf53f3825f635b8609c47b96a91a43a9cf217f26cb531300"
+    },
+    "public_source_clock_boot.h": {
+      "sha256": "81c3a86771675a6018802e78846b2566ae99c193eef2b7709eb0177d943a6812"
+    },
+    "public_source_CLOCK_PROVENANCE.json": {
+      "sha256": "d38dd891d36ab874bf04904ecdcc83d97cf7fc8a3da1b17586e4cc6cba364cfa"
+    },
+    "public_source_fm1_clock_boot.py": {
+      "sha256": "fbe164af6758d9127ecac9b846d827e6e785a1b976bf65f2aa21672edda0bc89"
+    },
+    "menu": {
+      "sha256": "a877683bca20a0782a3f0f03dfc3ebe4319fe48d3b6adc42a5259bb689a5e48c"
+    },
+    "menu_review": {
+      "sha256": "450c4f79f4a766fb3f38237a003e590d2452457244bfc590df24d188ade5b249"
+    },
+    "mixed": {
+      "sha256": "dba6503791ffdb7421eef4587e95099d1bfe49b34e3055a56cd784304d5cdd5c"
+    },
+    "mixed_review": {
+      "sha256": "7a62d8f5bb990735591db589a883568b6c728fe0716b199ef8c16a8001f4f6f1"
+    },
+    "short": {
+      "sha256": "18ceae45a3354f7d238604761456a8849f106b55260005f377980b5d1a6365b7"
+    },
+    "short_review": {
+      "sha256": "5076b5493373ca99098ebf6b2db956213c9f4993a25166a1fc1ea7b700d69040"
+    },
+    "promoter_dry_run": {
+      "sha256": "63ecae0d7683f6733f2be38e1bfe982b7c21843fc1859b3de9c41ea2c624752e"
+    },
+    "promotion_intent": {
+      "sha256": "1e4509c890d74814363740b1f071f178c5752ed42ca64231e75fea8d2c7074b8"
+    },
+    "promotion_complete": {
+      "sha256": "57b0aa4c63acda8f78a4834ec699968cffb2c70042f9302e6a918680db478ec3"
+    },
+    "generator_review": {
+      "sha256": "8dbdf23e087dc266e013fdc6399d17c5ec2c318365e4d4a10e233fcc738763a1"
+    },
+    "long": {
+      "sha256": "4c058bae87a2ee2a158da81857f8460430999f63e21158cacc6b73ef755f983c"
+    },
+    "long_review": {
+      "sha256": "2ba9a9119521f57b92a4720320789a48265a5abe5eab0c27883a8fc9b6d25e9a"
+    },
+    "cold": {
+      "sha256": "32d7edbbd74456519c67f290273f25b73d4b1fee351b891caf6008e052017498"
+    },
+    "cold_review": {
+      "sha256": "383fcf04391d1962000be42f072b04b3f5fee2bb0acb4d8920216fcace197420"
+    }
+  }
+}

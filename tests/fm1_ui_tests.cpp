@@ -85,7 +85,7 @@ int main(int argc,char** argv) {
     fmer_pattern_state_t pattern{};pattern.revision=1;pattern.length=16;
     for(unsigned i=0;i<64;i++){pattern.pitch[i]=i%2?128:static_cast<uint8_t>(60+i%16);pattern.velocity[i]=100;pattern.gate[i]=75;}
     fmer_ui_state_t state{};state.controls=&controls;state.panel=&panel;state.scope=scope.data();
-    state.pattern=&pattern;state.build=735;state.gain=256;state.voice_limit=6;state.usb_ready=1;state.render_us=650;
+    state.pattern=&pattern;state.build=736;state.gain=256;state.voice_limit=6;state.usb_ready=1;state.render_us=650;
     state.battery_percent=101;
     state.performance.queued_pattern=16;
     state.patch_name="FM KEYS";state.preset_id=0;
@@ -261,7 +261,7 @@ int main(int argc,char** argv) {
                         require(!value.second[0],"no crowded secondary line");
                         if(std::strstr(value.first,"UNASSIGNED"))std::fprintf(stderr,"UNASSIGNED family%u page%u row%u id%u\n",family,page,row,panel.focused_id);
                         require(std::strstr(value.first,"UNASSIGNED")==nullptr,"inactive controls never masquerade as assignable slots");
-                        if(row>=6 && !(family==FMER_PANEL_FX && page==3) && family!=FMER_PANEL_PRESETS && family!=FMER_PANEL_SAVE && !(family==FMER_PANEL_SEQ && (page==2 || page>=6 || (page==4 && controls.value[FMER_SEQ_MODE]))) && !(family==FMER_PANEL_GLO && page>=FMER_GLO_OUTPUT && page<=FMER_GLO_HOTKEYS) &&
+                        if(row>=6 && !(family==FMER_PANEL_FX && page==3) && family!=FMER_PANEL_PRESETS && family!=FMER_PANEL_SAVE && !(family==FMER_PANEL_SEQ && (page==2 || page>=6 || (page==4 && controls.value[FMER_SEQ_MODE]))) && !(family==FMER_PANEL_GLO && ((page>=FMER_GLO_OUTPUT && page<=FMER_GLO_HOTKEYS) || page==FMER_GLO_BLUETOOTH || (page==FMER_GLO_INFO && row==6u))) &&
                            fmer_panel_knob_id(&panel,row-6,&controls)==FMER_PANEL_INVALID) {
                             if(family==FMER_PANEL_SEQ && page==4 && !controls.value[FMER_SEQ_MODE])
                                 require(std::strstr(value.first," LOCK") && !value.bar && value.color==FMER_UI_MUTED,"inactive mixer controls expose stored values with a clear lock instead of false live sliders");
@@ -542,7 +542,7 @@ int main(int argc,char** argv) {
     if(argc>1)image((std::string(argv[1])+"-project-save.ppm").c_str());
     panel.save_action=1;settle(state);require(text(5,state)=="SEL LOAD PROJECT","project recall remains an explicit scoped action");
     panel.family=FMER_PANEL_GLO;panel.page[panel.family]=FMER_GLO_GLIDE;settle(state);
-    require(text(1,state)=="MONO GLIDE 2/10","global heading names its actual musical purpose before its page count");
+    require(text(1,state)=="MONO GLIDE 2/11","global heading names its actual musical purpose before its page count");
     panel.page[panel.family]=FMER_GLO_USB_LINK;panel.usb_role=1;state.usb_link_role=1;state.usb_link_state=6;
     settle(state);require_exact_frame(state);require(text(2,state)=="LINK CONNECTED" && text(6,state)=="1 LINK MASTER","USB role and actual connection are separate visible states");
     if(argc>1)image((std::string(argv[1])+"-usb-link.ppm").c_str());
@@ -551,9 +551,9 @@ int main(int argc,char** argv) {
         for(unsigned row=0;row<10;row++){fmer_ui_row_t r{};fmer_ui_describe(row,&state,&r);require(std::strlen(r.first)*6*r.scale<=224,"all USB link instructions fit");}
     }
     state.usb_link_role=0;state.usb_link_state=0;
-    panel.page[panel.family]=FMER_GLO_INFO;settle(state);require(text(1,state)=="INFO 9/10","information moves behind musical controls");
+    panel.page[panel.family]=FMER_GLO_INFO;settle(state);require(text(1,state)=="INFO 10/11","information moves behind musical controls");
     panel.page[panel.family]=FMER_GLO_RESET;panel.reset_choice=3;panel.reset_armed=0;settle(state);
-    require(text(1,state)=="RESET/CLEAR 10/10" && text(2,state)=="CLEAR PROJECTS" && text(3,state)=="16 EMPTY PROJECTS" && text(4,state)=="SOUNDS UNCHANGED",
+    require(text(1,state)=="RESET/CLEAR 11/11" && text(2,state)=="CLEAR PROJECTS" && text(3,state)=="16 EMPTY PROJECTS" && text(4,state)=="SOUNDS UNCHANGED",
             "destructive project clear is last with independent bank preservation visible");
     require(text(5,state)=="1 ACTION  SEL ARM","an earlier project Save never masquerades as successful project Clear");
     state.storage_action=10;settle(state);require(text(5,state)=="RESET COMPLETE","only the matching project clear action reports its completion");
@@ -605,14 +605,44 @@ int main(int argc,char** argv) {
     }
     std::printf("UI_TRANSFER_HASH %016llx\n",static_cast<unsigned long long>(transfer_hash));
 #ifndef FMER_UI_REFERENCE_HEADER
-    // Reviewed735 render stream: all bytes and rectangle positions, including
+    // Reviewed736 render stream: contextual FX flavour guidance plus all bytes
+    // and rectangle positions, including
     // readiness, focus changes, scope damage, menus, grids, bank resets and
     // explicit inactive/active mixer transitions from the SINGLE default,
     // and four-part versus single/poly/mono glide instructions.
     // Screenshot mode additionally exercises poses; its transfer stream differs
     // from the standard no-argument regression run.
-    require(transfer_hash==(argc==1?0x2a13586f795ea7feull:0xd1e18961b38828fdull),"735 reviewed mode navigation, power indication, menus and waveform rendering");
+    require(transfer_hash==(argc==1?0xfbc130209e07bac7ull:0xb9263a08035d90eaull),"736 reviewed Bluetooth B icon and compact TRS/BLE legend, stable GLO IDs and waveform rendering");
+    {auto prior=state;auto oldpanel=panel;
+     panel.family=FMER_PANEL_HOME;panel.scope_only=0;panel.focus_active=0;
+     state.battery_valid=1;state.battery_percent=73;state.beat_on=1;
+     panel.midi.value[FMER_MIDI_CLOCK_SOURCE]=1;settle(state);require_exact_frame(state);
+     const auto usb_frame=display;const size_t before_clock=drawn.size();
+     panel.midi.value[FMER_MIDI_CLOCK_SOURCE]=3;settle(state);require_exact_frame(state);
+     // A two-digit battery leaves the clock at x178. B has ink in its second
+     // column's top pixel; U has none. Check the transported LCD pixels.
+     require(usb_frame[8*240+181]!=fmer_ui_wire(FMER_UI_INK) && display[8*240+181]==fmer_ui_wire(FMER_UI_INK),"Bluetooth header draws B distinctly from USB U");
+     require(drawn.size()>before_clock && std::find(drawn.begin()+before_clock,drawn.end(),0u)!=drawn.end(),"changing to Bluetooth repaints header without a page change");
+     for(unsigned y=0;y<240;y++)for(unsigned x=0;x<240;x++)if(!(x>=178 && x<188 && y>=6 && y<18))
+         require(display[y*240+x]==usb_frame[y*240+x],"clock source change preserves the rest of the frame");
+     panel.family=FMER_PANEL_GLO;panel.page[panel.family]=FMER_GLO_LEGEND;settle(state);require_exact_frame(state);
+     require(text(7,state)=="TRS/BLE CLK","compact legend labels both external clocks");
+     require(display[(7*24+8)*240+41]==fmer_ui_wire(FMER_UI_INK),"legend includes the actual Bluetooth B glyph");
+     state=prior;panel=oldpanel;settle(state);}
 #endif
+    {auto oldpanel=panel;auto oldcontrols=controls;auto prior=state;
+     state.audio_paused=0;panel.family=FMER_PANEL_FX;panel.page[panel.family]=0;
+     panel.focus_active=1;panel.focused_id=FMER_REVERB;panel.focused_knob=2;panel.edited_ms=now;
+     controls.value[FMER_REVERB_MODEL]=2;settle(state);
+     require(text(5,state).find("ALG RV HALL")==0,"reverb focus describes the actual algorithm control");
+     if(argc>1)image((std::string(argv[1])+"-reverb-flavour.ppm").c_str());
+     panel.focused_id=FMER_DELAY;panel.focused_knob=3;controls.value[FMER_DELAY_MODEL]=1;settle(state);
+     require(text(5,state).find("ALG DL WARM")==0,"delay focus describes its colour without silently changing timing");
+     if(argc>1)image((std::string(argv[1])+"-delay-flavour.ppm").c_str());
+     panel.fine_adjust=1;controls.value[FMER_DELAY_SYNC]=3;settle(state);
+     require(text(5,state).find("SEL+ALG ")==0,"held SEL exposes the separate delay clock division");
+     if(argc>1)image((std::string(argv[1])+"-delay-division.ppm").c_str());
+     state=prior;panel=oldpanel;controls=oldcontrols;}
     // Observable selection borders cover every track, including inactive switches.
     for(unsigned layer : {FMER_MIX_SOUND,FMER_MIX_PATTERN,FMER_MIX_RUN,FMER_MIX_LEVEL,FMER_MIX_MUTE,FMER_MIX_SOLO,FMER_MIX_FX}){
         fmer_ui_row_t selected{};selected.bar=13;selected.amount=layer;
@@ -636,6 +666,61 @@ int main(int argc,char** argv) {
             for(unsigned row=0;row<10;row++){fmer_ui_row_t r{};fmer_ui_describe(row,&state,&r);if(std::strlen(r.first)*6*r.scale>224)std::fprintf(stderr,"MIDI overflow page%u id%u value%u row%u scale%u text=%s\n",page,id,value,row,r.scale,r.first);require(std::strlen(r.first)*6*r.scale<=224,"all MIDI routing and channel values fit");}
         }
         settle(state);if(argc>1)image((std::string(argv[1])+(page==FMER_GLO_OUTPUT?"-midi-output.ppm":"-midi-clock.ppm")).c_str());
+    }
+    {auto old_panel=panel;panel.family=FMER_PANEL_GLO;panel.page[panel.family]=FMER_GLO_INFO;panel.focus_active=0;
+     static const char *const labels[]={"STARTUP NONE","STARTUP SAVED","STARTUP PENDING","STARTUP WAIT","STARTUP FAILED"};
+     for(unsigned value=0;value<5;value++){state.startup_status=value;settle(state);require(text(6,state)==labels[value],"INFO renders actual startup status instead of an empty knob row");require_exact_frame(state);}
+     state.startup_status=0;panel=old_panel;
+    }
+    {auto old_panel=panel;
+     panel.family=FMER_PANEL_GLO;panel.page[panel.family]=FMER_GLO_BLUETOOTH;panel.focus_active=0;
+     panel.bluetooth={};settle(state);require_exact_frame(state);
+     require(text(1,state)=="BLUETOOTH MIDI" && text(2,state)=="NOT IN THIS BUILD" && text(4,state)=="NO BLUETOOTH AUDIO","unavailable build clearly separates MIDI menu from unsupported audio");
+     if(argc>1)image((std::string(argv[1])+"-bluetooth-unavailable.ppm").c_str());
+     panel.bluetooth.error=FMER_BT_ERROR_STARTUP;settle(state);
+     require(text(2,state)=="RADIO NOT READY" && text(3,state)=="RESTART TO RETRY","failed qualified startup is not mislabeled as a build without radio support");
+     panel.bluetooth.error=0;
+     auto &bt=panel.bluetooth;bt.available=1;bt.own_suffix=0xA7B9;
+     settle(state);require_exact_frame(state);
+     require(text(2,state)=="RADIO OFF" && text(3,state)=="THIS UNIT A7B9" && text(5,state)=="1 OFF" && text(9,state)=="1 MODE THEN SEL","off state and local session suffix are truthful and guide the first pairing action");
+     if(argc>1)image((std::string(argv[1])+"-bluetooth-off.ppm").c_str());
+     bt.mode=bt.active_mode=FMER_BT_DISCOVERABLE;bt.state=FMER_BT_STATE_DISCOVERABLE;
+     settle(state);require_exact_frame(state);
+     require(text(4,state)=="FIND ON OTHER FMER" && text(9,state)=="SEL TURN OFF","discoverability explains the required action on the other unit");
+     if(argc>1)image((std::string(argv[1])+"-bluetooth-discoverable.ppm").c_str());
+     bt.mode=bt.active_mode=FMER_BT_FIND;bt.state=FMER_BT_STATE_SEARCHING;bt.select_pending=1;
+     const uint8_t addr[]={0x34,0x12,1,2,3,0xc4};fmer_panel_ble_peer_update(&panel,0,2,addr,1,"FMER");bt.focus=1;
+     settle(state);require_exact_frame(state);
+     require(text(6,state)=="2 UNIT 1/2 1234" && text(9,state)=="SEL CONNECT","peer suffix and deliberate connect identify the selected unit");
+     {fmer_ui_row_t peer{};fmer_ui_describe(6,&state,&peer);require(peer.highlight,"selected peer receives a full-row focus outline");}
+     if(argc>1)image((std::string(argv[1])+"-bluetooth-found.ppm").c_str());
+     bt.state=FMER_BT_STATE_CONNECTING;settle(state);
+     require(text(2,state)=="CONNECTING" && text(9,state)=="SEL CANCEL","connecting never masquerades as MIDI-ready and can be canceled");
+     bt.state=FMER_BT_STATE_READY;settle(state);require_exact_frame(state);
+     require(text(2,state)=="MIDI READY" && text(9,state)=="SEL DISCONNECT","ready state is explicit and has a matching disconnect action");
+     panel.midi.value[FMER_MIDI_CLOCK_SOURCE]=3;panel.midi.value[FMER_MIDI_ROUTE]=2;bt.focus=2;
+     require(text(7,state)=="3 CLOCK BLUETOOTH" && text(8,state)=="4 SEND ARP/SEQ","inline rotary values are visible on the pairing screen");
+     panel.midi.value[FMER_MIDI_ROUTE]=3;require(text(8,state)=="4 SEND AUTO","Bluetooth uses the same contextual Auto routing label as MIDI OUTPUT");panel.midi.value[FMER_MIDI_ROUTE]=2;
+     {fmer_ui_row_t clock{},send{};fmer_ui_describe(7,&state,&clock);fmer_ui_describe(8,&state,&send);require(clock.highlight && !send.highlight,"only the touched clock field gets its full-row outline");}
+     settle(state);require_exact_frame(state);
+     if(argc>1)image((std::string(argv[1])+"-bluetooth-ready.ppm").c_str());
+     bt.active_mode=bt.mode=FMER_BT_DISCOVERABLE;bt.peer_valid=0;settle(state);require_exact_frame(state);
+     require(text(4,state)=="MIDI BOTH WAYS" && text(9,state)=="SEL DISCONNECT","connected peripheral no longer tells the artist to initiate discovery");
+     if(argc>1)image((std::string(argv[1])+"-bluetooth-ready-peripheral.ppm").c_str());
+     bt.active_mode=bt.mode=FMER_BT_FIND;
+     bt.state=FMER_BT_STATE_DISCONNECTED;bt.error=FMER_BT_ERROR_LINK_LOST;bt.peer_valid=0;settle(state);
+     require(text(2,state)=="LINK LOST" && text(9,state)=="SEL FIND UNITS","disconnect clears misleading live-ready display and offers explicit recovery");
+     bt.error=FMER_BT_ERROR_LIST_CHANGED;settle(state);
+     require(text(4,state)=="TURN 2 TO RESELECT" && text(9,state)=="SELECT UNIT AGAIN","stale row displays actionable re-selection instead of connecting another unit");
+     bt.state=FMER_BT_STATE_DISCONNECTING;bt.error=0;settle(state);require(text(2,state)=="DISCONNECTING" && fmer_panel_ble_action(&panel)==FMER_BT_REQUEST_NONE,"asynchronous close stays visibly pending without another apply");
+     bt.state=FMER_BT_STATE_OFF;bt.error=FMER_BT_ERROR_STORAGE;settle(state);require(text(2,state)=="OFF AFTER SAVE","storage shutoff is a visible session state rather than false readiness");
+     for(unsigned mode=0;mode<3;mode++)for(unsigned radio_state=0;radio_state<9;radio_state++)for(unsigned error=0;error<9;error++){
+        bt.mode=mode;bt.active_mode=mode;bt.state=radio_state;bt.error=error;bt.peer_valid=1;bt.peer_row=7;bt.count=8;bt.focus=1;
+        std::memcpy(bt.peer_name,"1234567890123456",17);
+        for(unsigned row=0;row<10;row++){fmer_ui_row_t r{};fmer_ui_describe(row,&state,&r);
+            require(r.scale>=2 && std::strlen(r.first)*6*r.scale<=224,"every Bluetooth instruction and bounded peer name fits readable type");}
+     }
+     panel=old_panel;settle(state);require_exact_frame(state);
     }
     for(unsigned plugged:{0u,1u})for(unsigned percent:{0u,9u,10u,64u,100u,101u}){
         fmer_ui_row_t header{};header.bar=6;header.scope[2]=percent<=100?percent+1:0;

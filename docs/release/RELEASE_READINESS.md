@@ -1,4 +1,81 @@
-# Current source milestone:735 / Companion r11
+# Current release work: 736 / Companion revision 2
+
+The exact final 736 revision 2 package is now promoted locally, and the guarded
+V16 migration is enabled for that target only. The composed admission record is
+[V16_736_ADMISSION.json](V16_736_ADMISSION.json), SHA-256
+`f3d3cd386c7b942388c9574264fd4b94a2c33bd19dc1921a965b856f69fbd95d`.
+A text-only V16 compatibility explanation and its metadata pin were refreshed in
+all 13 catalog entries; all firmware payload bytes remain unchanged. Focused
+admission/recovery and package/compatibility checks pass. Package closure is
+recorded separately in the generated release manifest and exact portable
+rehearsal record; hardware/admission checks do not themselves prove packaging.
+Local activation is separate from publication.
+
+Controls have been returned to the owner. Further device access requires a fresh
+untouched-controls handoff; no bench operation is part of packaging.
+
+Both designated units now run candidate P. Normal installation, all 13 warm
+startup checks and independent preservation of 128 instruments, 16 project slots,
+FX defaults, MIDI and working state pass. All 45 rebuilt Release CTests and
+1,344 Python tests with 21 expected skips pass. An isolated source export
+reproduces 286,392 application bytes from 1,102 files and 335 compiled inputs.
+
+P moves the exact gain-ramp/steady output conversion and publication loop into
+executable RAM without changing samples or publication order. The aligned code
+uses 448 additional RAM bytes, leaving 32 bytes in that region; the measured
+startup pool remains 243,184/294,912 bytes. Musical banks and heap use are unchanged.
+Both short mixed-load roles pass: 2,082/2,105 and 2,027/2,055 microseconds, with
+2,411 and 2,405 matching clocks. The first connection needed one firmware retry;
+the reverse connection succeeded first try. Full musical and handle cleanup pass.
+All 30 actual-menu cases also pass, including eight raw navigation-preservation
+comparisons and four six-VA/all-FX peaks of 1,941-1,955 microseconds. All four
+clock counts match; RX errors and variable tempo estimates remain visible.
+The completed 600-second BLE/mixed4T/USB capture passes functional checks and
+the unchanged CPU reserve: 2,066/2,163 microseconds, leaving a minimum 14-microsecond
+margin. It contains about 539 seconds of playback and at least 60 seconds of
+unforced tail, with 32,355 matching clocks, 15,337 notes per unit and 107 FX edits.
+The actual 26,460,160-frame waveform is unclipped; its final tail peaks at one
+Q15 unit. Full state/catalog/storage/handle cleanup passes. Initial pairing
+succeeds first try in this capture; RX errors (67/125) and MASTER variation
+(132-133/82-83) remain recorded without an assigned cause. The separate 18-second
+incoming-note/clock-pattern USB check also passes. The owner then powered both
+units off and unplugged them. Exact P read-only checks after restart independently
+pass: lower uptime, loaded startup records, complete musical/MIDI/catalog/journal
+preservation and current-boot clock qualification. One unit retains the reviewed
+360 MHz register state; the V16-origin unit applies the reviewed normalization.
+These records qualify the known configurations, not electrical frequency, power
+draw, temperature or battery endurance. Final artifact/export closure is separate.
+O's completed functional capture and 2,179-microsecond reserve failure remain
+historical evidence. The unchanged gate is 2,177 microseconds. Root owns the
+reviewed admission and package sequence; public publication remains the owner
+action. Hardware evidence alone does not complete portable/source consistency.
+
+## Historical candidate O checkpoint (superseded)
+
+The following table records O evidence at the time; the final target is qualified
+separately above. All pending/closed states in this section are historical.
+
+Candidate O was installed and completely preserved on both units. Offline/source,
+eight alternating-role connections, 30 actual-menu cases, both short mixed roles
+and 18-second received-note/clock USB PCM passed. Its completed ten-minute combined
+capture passed functional audio and restoration but failed the unchanged CPU gate
+by two microseconds. O was not admitted; published files stayed unchanged.
+
+| Contract | Historical O evidence / status |
+|---|---|
+| Preservation | Both O installs, 13 warm startup checks and full raw native/MIDI/catalog restoration independently pass. |
+| Pairing | Eight O role-alternating connections and 30 menu cases pass. The long capture takes two firmware attempts, then stays connected; no universal reliability claim. |
+| Long PCM/clock | 600.003628s /26,460,160 frames, 32,364 matching clocks, finite audible PCM, quiet tail and zero gated faults pass. |
+| CPU reserve | O2,127/2,179us FAIL unchanged2,177us gate. Matched follower360.708event+1691.333DSP+127.500post includes preemption. |
+| Short workloads | Both mixed roles pass at2,092/2,082 and2,124/2,047us. Separate18s notes/clock PCM passes. |
+| Host/source | 1,344 Python tests/21 expected skips,45 rebuilt Release CTests and exact286,456-byte isolated source reproduction pass. |
+| Gates remaining at that checkpoint | Final candidate CPU, physical-cold recall, V16 admission and package/source closure; no promotion or handback had occurred. |
+
+See [qualification](QUALIFICATION_736_R2.md) for exact identities, matched-block
+evidence and preserved M/L/K/J/I/H history. This historical section does not
+qualify O or supersede the current admission above.
+
+# Previous source milestone:735 / Companion r11
 
 The owner authorized a source push and unpublished draft on October24,2026 after
 successful second-computer testing. See [735 release notes](RELEASE_NOTES_735.md),
@@ -7,7 +84,7 @@ The exact tested Companion ZIP and firmware735-r9 are retained. Publication is
 reserved for the owner. Published734-r5 remains unchanged. The table below is
 historical734 evidence and must not be treated as a new735 qualification.
 
-# Release preparation — build 734
+# Release preparation â€” build 734
 
 Public release checked21 October 2026: the owner made Nacsez/FMER public and
 published build-734-r5 at18:19:44 UTC. It contains firmware734-r2 and Companion734 r5.

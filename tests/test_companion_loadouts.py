@@ -1,7 +1,8 @@
 """Observable profile persistence and install orchestration contracts; no hardware."""
-import copy,json,tempfile,unittest
+import copy,json,tempfile,unittest,sys
 from pathlib import Path
 from unittest.mock import Mock,patch
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 import companion_loadouts as profiles
 import companion_install_loadout as install
 import companion_jobs as jobs
@@ -17,7 +18,7 @@ class ProfileTests(unittest.TestCase):
         self.store=profiles.Profiles(Path(self.temp.name),Path('unused'),[fixture(i%2) for i in range(64)])
     def call(self,action,**kw):return self.store.dispatch(dict(action=action,revision=self.store.snapshot()['revision'],**kw))
     def test_included_complete_and_custom_snapshot_independent_with_undo(self):
-        initial=self.store.snapshot();self.assertEqual(len(initial['included']),5);self.assertEqual(len(initial['sounds']),192)
+        initial=self.store.snapshot();self.assertEqual(len(initial['included']),6);self.assertEqual(len(initial['sounds']),224)
         self.assertFalse(self.store.path.exists())
         original=copy.deepcopy(initial['included'][0]);self.call('copy',id='A',title='My night set')
         p=self.store.snapshot()['slots'][0];p['slots'][0],p['slots'][63]=p['slots'][63],p['slots'][0]
@@ -62,6 +63,67 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual([r['slot'] for r in user['rows']],list(range(64)))
         with self.assertRaises(ValueError):profiles.bank_assignment(dict(default=None,user=None))
 
+class PairingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.included,cls.sounds=profiles.included([])
+        cls.by_id={p['id']:p for p in cls.included}
+        cls.sealed={i:profiles.seal(p) for i,p in cls.by_id.items()}
+    def pair(self,a,b,enabled=True):
+        return profiles.pair_banks(dict(default=self.sealed[a],user=self.sealed[b],avoid_duplicates=enabled),self.included,self.sounds)
+    def test_balanced_yields_to_drums_in_either_bank_and_exact_replacements_are_reported(self):
+        for a,b,target in [('A','B','default'),('B','A','user')]:
+            result=self.pair(a,b);other='user' if target=='default' else 'default'
+            self.assertGreater(len(result['shared_before']),0)
+            self.assertEqual(result['shared_after'],[])
+            self.assertEqual(result['banks'][other],self.sealed['B'])
+            adjusted=result['banks'][target]['payload'];original=self.by_id['A']
+            changed=[i for i,(old,new) in enumerate(zip(original['slots'],adjusted['slots'])) if old!=new]
+            self.assertEqual(changed,[r['slot'] for r in result['replacements']])
+            self.assertTrue(all(r['bank']==target for r in result['replacements']))
+            self.assertNotEqual(adjusted['id'],'A');self.assertIn('paired',adjusted['title'])
+            self.assertEqual(result['source_profiles'][target],self.sealed['A'])
+            replacements=[adjusted['slots'][i]['entry']['category'] for i in changed]
+            self.assertGreaterEqual(len(set(replacements)),6)
+            self.assertNotIn('Bass',replacements)
+            actual=profiles.bank_assignment(result['banks'])
+            self.assertEqual(len(actual['rows']),128)
+    def test_balanced_pairs_with_every_other_flavor_without_shared_parameters(self):
+        for identifier in ('C','D','E'):
+            result=self.pair('A',identifier)
+            self.assertEqual(result['shared_after'],[],identifier)
+            self.assertEqual(result['banks']['user'],self.sealed[identifier])
+    def test_opt_out_same_profile_and_custom_snapshot_keep_exact_entries(self):
+        disabled=self.pair('A','B',False)
+        self.assertEqual(disabled['banks'],dict(default=self.sealed['A'],user=self.sealed['B']))
+        self.assertEqual(disabled['replacements'],[])
+        copies=self.pair('A','A');self.assertEqual(copies['replacements'],[])
+        self.assertEqual(len(copies['shared_after']),64)
+        custom=copy.deepcopy(self.by_id['A']);custom['title']='My edited Balanced';custom['slots'].reverse()
+        envelope=profiles.seal(custom)
+        result=profiles.pair_banks(dict(default=envelope,user=self.sealed['B'],avoid_duplicates=True),self.included,self.sounds)
+        self.assertEqual(result['banks']['default'],envelope)
+        self.assertEqual(result['replacements'],[])
+        self.assertIn('Custom',result['reason'])
+    def test_incomplete_pair_preserves_unchanged_bank_and_bad_checksum_rejected(self):
+        result=profiles.pair_banks(dict(default=None,user=self.sealed['B'],avoid_duplicates=True),self.included,self.sounds)
+        self.assertEqual(result['banks'],dict(default=None,user=self.sealed['B']))
+        bad=copy.deepcopy(self.sealed['A']);bad['payload']['title']='Changed after review'
+        with self.assertRaisesRegex(ValueError,'checksum'):
+            profiles.pair_banks(dict(default=bad,user=self.sealed['B'],avoid_duplicates=True),self.included,self.sounds)
+    def test_exhausted_pool_is_reported_without_unrelated_replacements(self):
+        result=profiles.pair_banks(dict(default=self.sealed['A'],user=self.sealed['B'],avoid_duplicates=True),self.included,[])
+        self.assertEqual(result['replacements'],[]);self.assertGreater(len(result['shared_after']),0)
+        self.assertIn('no unused',result['reason'])
+    def test_review_snapshot_is_saved_without_claiming_hardware_success(self):
+        with tempfile.TemporaryDirectory() as root:
+            store=profiles.Profiles(Path(root),Path('unused'),[])
+            request=dict(action='pair',default=self.sealed['A'],user=self.sealed['B'],avoid_duplicates=True)
+            result=store.dispatch(request);self.assertFalse((Path(root)/'last-bank-pair-review.json').exists())
+            result=store.dispatch({**request,'save_review':True})
+            self.assertEqual(json.loads((Path(root)/'last-bank-pair-review.json').read_text()),result)
+            self.assertFalse(result['hardware_access']);self.assertFalse(store.snapshot()['slots'])
+
 class InstallTests(unittest.TestCase):
     def test_changed_inherited_sounds_are_preserved_except_explicit_destinations(self):
         before=unit_backup();after=copy.deepcopy(before)
@@ -87,6 +149,18 @@ class InstallTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'native12'):
                 install.run(self.api,Mock(report={'product':'FM-1_734'}),Mock(),None,self.root,Mock(),Mock())
             flash.assert_not_called()
+
+    def test_ble_clock_downgrade_preserves_downloadable_backup_and_never_flashes(self):
+        self.session.verified_identity='FM-1_736';backup=unit_backup()
+        backup['payload']['identity']='FM-1_736';backup['payload']['midi'][3]=3
+        backup=archive.seal(backup['payload']);checkpoints=[]
+        with patch.object(install.unit_endpoints,'annotate',return_value=self.rows),patch.object(install.flash,'find_session',return_value=self.session),patch.object(install.archive,'capture',return_value=backup),patch.object(device.bridge,'NativeBridge'),patch.object(install.flash,'perform_update') as flash:
+            with self.assertRaisesRegex(ValueError,'cannot preserve Bluetooth clock'):
+                install.run(self.api,Mock(report={'product':'FM-1_735'}),Mock(),None,self.root,Mock(),lambda value:checkpoints.append(copy.deepcopy(value)))
+            flash.assert_not_called()
+        path=Path(checkpoints[-1]['backup_path'])
+        self.assertEqual(json.loads(path.read_text()),backup)
+        self.assertFalse(checkpoints[-1]['firmware_installed'])
 
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)

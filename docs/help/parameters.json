@@ -47,7 +47,7 @@
   "135": [
     "FM feedback",
     "Strength of feedback on the effective feedback operator; higher values add harmonics and noise-like character.",
-    "FM HOME K2; Editor / Sound"
+    "FM EDIT / CURVE K2; Editor / Sound. HOME K2 controls shared FX resonance."
   ],
   "136": [
     "Oscillator key sync",
@@ -117,7 +117,7 @@
   "149": [
     "Delay model",
     "0 Clean,1 Warm; changes delay character.",
-    "Companion Editor / Effects; retained in sound and FX profiles. No dedicated panel selector in733 after modulation recipes replaced its earlier shortcut."
+    "FX: touch Delay, Time or Feedback, then turn ALGORITHM to choose Clean/Warm. Hold SEL with ALGORITHM to choose delay sync instead. Companion Editor / Effects; retained in sound and FX profiles."
   ],
   "150": [
     "Mono glide mode",
@@ -146,7 +146,7 @@
   ],
   "155": [
     "Track instrument reference",
-    "Unit slot0..63 USER;64..127 DEFAULT. References a saved sound, not an embedded copy.",
+    "Native reference0..63 selects Bank B slots0..63;64..127 selects Bank A slots0..63 (legacy USER/DEFAULT encoding). Both banks are editable. References a saved sound, not an embedded copy.",
     "MIXER PATCH layer; PRESETS browses sounds for the selected part; Editor / Patterns"
   ],
   "156": [
@@ -357,6 +357,6 @@
   "159": [
     "Delay sync",
     "0 free milliseconds;1 quarter;2 dotted eighth;3 eighth;4 eighth triplet;5 sixteenth;6 sixteenth triplet;7 dotted quarter. Uses internal BPM or received MIDI clock. Delay capacity is20..1000ms; longer divisions cap visibly at MAX. Free milliseconds remain stored separately.",
-    "FX / SPACE SETTINGS: ALGORITHM selects mode/division; K1 edits milliseconds in FREE, division otherwise. Companion Editor / FX."
+    "FX / SPACE SETTINGS: touch K1 Time, then hold SEL and turn ALGORITHM to select FREE or a tempo division. K1 edits milliseconds in FREE, division otherwise. Plain ALGORITHM selects the delay character. Companion Editor / FX."
   ]
 }

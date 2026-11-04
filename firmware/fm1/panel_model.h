@@ -19,7 +19,25 @@ enum { FMER_PANEL_HOME, FMER_PANEL_EDIT, FMER_PANEL_ENV, FMER_PANEL_FX,
 enum { FMER_PANEL_INVALID=0xffffu, FMER_PANEL_POPUP_MS=1500u };
 /* Musical controls first, information and destructive maintenance last. */
 enum { FMER_GLO_VOICE, FMER_GLO_GLIDE, FMER_GLO_INPUT, FMER_GLO_OUTPUT,
-       FMER_GLO_CLOCK, FMER_GLO_USB_LINK, FMER_GLO_LEGEND, FMER_GLO_HOTKEYS, FMER_GLO_INFO, FMER_GLO_RESET };
+       FMER_GLO_CLOCK, FMER_GLO_USB_LINK, FMER_GLO_LEGEND, FMER_GLO_HOTKEYS, FMER_GLO_INFO, FMER_GLO_RESET,
+       FMER_GLO_BLUETOOTH };
+enum { FMER_BT_OFF, FMER_BT_DISCOVERABLE, FMER_BT_FIND };
+enum { FMER_BT_STATE_OFF, FMER_BT_STATE_DISCOVERABLE, FMER_BT_STATE_SEARCHING,
+       FMER_BT_STATE_FOUND, FMER_BT_STATE_CONNECTING, FMER_BT_STATE_READY,
+       FMER_BT_STATE_DISCONNECTED, FMER_BT_STATE_FAILED, FMER_BT_STATE_DISCONNECTING };
+enum { FMER_BT_ERROR_NONE, FMER_BT_ERROR_STARTUP, FMER_BT_ERROR_NO_UNITS,
+       FMER_BT_ERROR_LIST_CHANGED, FMER_BT_ERROR_TIMEOUT, FMER_BT_ERROR_SERVICE,
+       FMER_BT_ERROR_LINK_LOST, FMER_BT_ERROR_BUSY, FMER_BT_ERROR_STORAGE };
+enum { FMER_BT_REQUEST_NONE, FMER_BT_REQUEST_OFF, FMER_BT_REQUEST_DISCOVERABLE,
+       FMER_BT_REQUEST_FIND, FMER_BT_REQUEST_CONNECT, FMER_BT_REQUEST_DISCONNECT };
+typedef struct {
+    /* Main owns this bounded session view. No persisted identity or invented
+     * connection state: mode is the pending choice, active_mode is actual. */
+    uint32_t available,state,error,mode,active_mode,request;
+    uint32_t row,count,select_pending,peer_valid,peer_row,own_suffix,focus;
+    uint8_t peer_address[6],peer_random;
+    char peer_name[17];
+} fmer_panel_ble_t;
 typedef struct {
     uint32_t family, page[FMER_PANEL_FAMILIES], operator_number;
     uint32_t focused_knob, focused_id, edited_ms, focus_active, navigation_revision;
@@ -31,6 +49,7 @@ typedef struct {
     fmer_midi_settings_t midi;
     uint32_t midi_revision,midi_save_request;
     uint32_t usb_role,usb_send,usb_apply; /* volatile session roles; never saved */
+    fmer_panel_ble_t bluetooth;
     /* Board consumes these after button handling; pure panel never touches
      * storage. Requests freeze the chosen destination, not an implicit slot. */
     uint32_t save_request, load_request, slot_index;
@@ -57,7 +76,7 @@ static uint32_t fmer_panel_pages(uint32_t family,uint32_t engine)
     case FMER_PANEL_LFO:return engine?1:2;
     case FMER_PANEL_ARP:return 2;
     case FMER_PANEL_SEQ:return 9;
-    case FMER_PANEL_GLO:return 10;
+    case FMER_PANEL_GLO:return 11;
     default:return 1;
     }
 }
@@ -75,6 +94,51 @@ static uint32_t fmer_panel_wrap(uint32_t value,int32_t delta,uint32_t count)
     return (uint32_t)n;
 }
 
+/* Update only the currently selected scan row. An explicit scan/select permits
+ * taking its identity once. Later row replacement/expiry requires another
+ * deliberate selection; a familiar name or reused row can never retarget SEL. */
+static void fmer_panel_ble_peer_update(fmer_panel_t *s,uint32_t row,uint32_t count,
+        const uint8_t address[6],uint8_t random,const char *name)
+{
+    fmer_panel_ble_t *b=&s->bluetooth;uint32_t i;
+    b->count=count>8u?8u:count;
+    if(row!=b->row)return;
+    if(row>=b->count || !address || random>1u){
+        if(b->peer_valid){b->peer_valid=0;b->select_pending=0;b->error=FMER_BT_ERROR_LIST_CHANGED;}
+        return;
+    }
+    if(b->select_pending){
+        memcpy(b->peer_address,address,6);b->peer_random=random;b->peer_row=row;
+        for(i=0;i<16u && name && name[i];i++){
+            uint8_t ch=(uint8_t)name[i];b->peer_name[i]=(char)(ch>='a' && ch<='z'?ch-'a'+'A':ch>=' ' && ch<='Z'?ch:' ');
+        }
+        b->peer_name[i]=0;b->peer_valid=1;b->select_pending=0;b->error=FMER_BT_ERROR_NONE;return;
+    }
+    if(b->peer_valid && (row!=b->peer_row || random!=b->peer_random || memcmp(address,b->peer_address,6))){
+        b->peer_valid=0;b->error=FMER_BT_ERROR_LIST_CHANGED;
+    }
+}
+static void fmer_panel_ble_select(fmer_panel_t *s,int32_t delta)
+{
+    fmer_panel_ble_t *b=&s->bluetooth;
+    b->row=b->count?fmer_panel_wrap(b->row<b->count?b->row:0u,delta,b->count):0u;
+    b->peer_valid=0;b->select_pending=1;b->error=FMER_BT_ERROR_NONE;
+}
+static uint32_t fmer_panel_ble_action(const fmer_panel_t *s)
+{
+    const fmer_panel_ble_t *b=&s->bluetooth;
+    if(!b->available)return FMER_BT_REQUEST_NONE;
+    if(b->state==FMER_BT_STATE_DISCONNECTING)return FMER_BT_REQUEST_NONE;
+    if(b->state==FMER_BT_STATE_OFF && b->mode==FMER_BT_OFF)return FMER_BT_REQUEST_NONE;
+    if(b->mode!=b->active_mode || b->state==FMER_BT_STATE_OFF || b->state==FMER_BT_STATE_FAILED)
+        return b->mode==FMER_BT_OFF?FMER_BT_REQUEST_OFF:b->mode==FMER_BT_DISCOVERABLE?FMER_BT_REQUEST_DISCOVERABLE:FMER_BT_REQUEST_FIND;
+    if(b->state==FMER_BT_STATE_READY || b->state==FMER_BT_STATE_CONNECTING)return FMER_BT_REQUEST_DISCONNECT;
+    if(b->error==FMER_BT_ERROR_LIST_CHANGED)return FMER_BT_REQUEST_NONE;
+    if(b->mode==FMER_BT_FIND)
+        return b->peer_valid?FMER_BT_REQUEST_CONNECT:b->state==FMER_BT_STATE_SEARCHING?FMER_BT_REQUEST_NONE:FMER_BT_REQUEST_FIND;
+    return FMER_BT_REQUEST_OFF;
+}
+
 /* Page IDs stay stable for telemetry and screen fixtures. Only the navigation
  * order changes: performance first, then writing/editing, then setup. */
 static uint32_t fmer_panel_landing(uint32_t family,const fmer_controls_t *c)
@@ -82,12 +146,19 @@ static uint32_t fmer_panel_landing(uint32_t family,const fmer_controls_t *c)
 static uint32_t fmer_panel_next_page(uint32_t family,uint32_t page,int32_t delta,const fmer_controls_t *c)
 {
     static const uint8_t seq[]={4,8,1,0,6,7,5,2,3};
+    static const uint8_t glo[]={FMER_GLO_VOICE,FMER_GLO_GLIDE,FMER_GLO_INPUT,FMER_GLO_OUTPUT,
+        FMER_GLO_CLOCK,FMER_GLO_USB_LINK,FMER_GLO_BLUETOOTH,FMER_GLO_LEGEND,FMER_GLO_HOTKEYS,FMER_GLO_INFO,FMER_GLO_RESET};
     uint32_t i,start=c->value[FMER_SEQ_MODE]?0u:1u;
+    if(family==FMER_PANEL_GLO){for(i=0;i<11u && glo[i]!=page;i++);return glo[fmer_panel_wrap(i%11u,delta,11u)];}
     if(family!=FMER_PANEL_SEQ)return fmer_panel_wrap(page,delta,fmer_panel_pages(family,c->value[FMER_ENGINE]));
     for(i=start;i<9u && seq[i]!=page;i++);
     if(i==9u)return seq[start];
     return seq[start+fmer_panel_wrap(i-start,delta,9u-start)];
 }
+/* Published page IDs remain stable while the heading counts visible pages in
+ * actual traversal order, including Bluetooth before the information pages. */
+static uint32_t fmer_panel_page_ordinal(uint32_t family,uint32_t page)
+{return family==FMER_PANEL_GLO?(page==FMER_GLO_BLUETOOTH?7u:page>=FMER_GLO_LEGEND?page+2u:page+1u):page+1u;}
 static void fmer_panel_section_home(fmer_panel_t *s,uint32_t button,const fmer_controls_t *c)
 {
     uint32_t family=button==2u?FMER_PANEL_FX:button==5u?FMER_PANEL_LFO:button==6u?FMER_PANEL_EDIT:
@@ -265,6 +336,11 @@ static uint32_t fmer_panel_button(fmer_panel_t *s,uint32_t button,fmer_controls_
     s->scope_only=0;
     s->save_request=s->load_request=s->reset_request=s->midi_save_request=0;
     if(button==2u && s->fine_adjust){s->family=FMER_PANEL_FX;s->page[s->family]=3;s->reset_request=11u;fmer_panel_navigate(s);return 0;}
+    if(button==3u && s->family==FMER_PANEL_GLO && fmer_panel_page(s,c)==FMER_GLO_BLUETOOTH){
+        fmer_panel_ble_t *b=&s->bluetooth;b->request=fmer_panel_ble_action(s);
+        if(b->request==FMER_BT_REQUEST_FIND){b->row=0;b->count=0;b->peer_valid=0;b->select_pending=1;}
+        return 0;
+    }
     if(button==3u && s->family==FMER_PANEL_GLO && fmer_panel_page(s,c)==FMER_GLO_USB_LINK) {s->usb_apply=1;return 0;}
     if(button==3u && s->family==FMER_PANEL_GLO && fmer_panel_page(s,c)>=FMER_GLO_OUTPUT && fmer_panel_page(s,c)<=FMER_GLO_CLOCK) {s->midi_save_request=1;return 0;}
     if(button==3u && s->family==FMER_PANEL_GLO && fmer_panel_page(s,c)==FMER_GLO_RESET) {
@@ -349,6 +425,26 @@ static int fmer_panel_encoder(fmer_panel_t *s,uint32_t encoder,int32_t delta,fme
     uint32_t page,engine=c->value[FMER_ENGINE];
     if(!delta || encoder>6) return 0;
     s->scope_only=0;
+    if(s->family==FMER_PANEL_GLO && fmer_panel_page(s,c)==FMER_GLO_BLUETOOTH && encoder>=1u && encoder<=5u){
+        fmer_panel_ble_t *b=&s->bluetooth;
+        if(encoder==4u || encoder==5u){
+            uint32_t id=encoder==4u?FMER_MIDI_CLOCK_SOURCE:FMER_MIDI_ROUTE;
+            uint32_t old=s->midi.value[id],maximum=fmer_midi_setting_max(id);
+            /* A rotary control edits the visible value. It never changes
+             * pages, enables radio or chooses the other unit's clock role. */
+            if(encoder==4u && !b->available && maximum>2u)maximum=2u;
+            s->midi.value[id]=(uint8_t)fmer_panel_wrap(old,delta,maximum+1u);
+            if(old!=s->midi.value[id])s->midi_revision++;
+            b->focus=encoder-2u;
+        }
+        else if(b->available){
+            if(encoder==2u){b->mode=fmer_panel_wrap(b->mode,delta,3u);b->focus=0;}
+            else if(b->mode==FMER_BT_FIND && b->active_mode==FMER_BT_FIND && b->state!=FMER_BT_STATE_READY && b->state!=FMER_BT_STATE_CONNECTING){
+                fmer_panel_ble_select(s,delta);b->focus=1;
+            }
+        }
+        fmer_panel_navigate(s);return 0;
+    }
     if((s->family==FMER_PANEL_PRESETS && encoder==0u) ||
        (s->family==FMER_PANEL_SEQ && fmer_panel_page(s,c)==3u && encoder==2u) ||
        (s->family==FMER_PANEL_GLO && fmer_panel_page(s,c)==FMER_GLO_VOICE && encoder==2u))
@@ -457,6 +553,9 @@ static int fmer_panel_encoder(fmer_panel_t *s,uint32_t encoder,int32_t delta,fme
     }
     if(encoder>=2 && encoder<=5) return fmer_panel_edit(s,c,fmer_panel_knob_id(s,encoder-2u,c),encoder-2u,delta,now);
     if(encoder==1 && s->family==FMER_PANEL_FX && fmer_panel_page(s,c)==1u){
+        /* A touched Drive/LFO has no alternative FX recipe. Never change an
+         * unrelated chorus merely because those controls share this page. */
+        if(s->focused_id==FMER_DRIVE || s->focused_id==FMER_LFO_ENABLE)return 0;
         uint32_t effect=s->focused_id==FMER_PHASER?1u:0u;
         uint32_t preset=fmer_panel_wrap((s->modulation>>(effect*8u))&3u,delta,4u);
         s->performance_request=0x60000000u|(effect<<8)|preset;
@@ -465,7 +564,13 @@ static int fmer_panel_encoder(fmer_panel_t *s,uint32_t encoder,int32_t delta,fme
     }
     if(encoder==1) {
         uint32_t id=engine?FMER_VA_WAVE:134u,previous;
-        if(s->family==FMER_PANEL_FX)id=fmer_panel_page(s,c)==0u?FMER_FILTER_TYPE:fmer_panel_page(s,c)==2u?FMER_DELAY_SYNC:FMER_DELAY_MODEL;
+        if(s->family==FMER_PANEL_FX) {
+            uint32_t focus=s->focused_id;
+            if(focus==FMER_REVERB || focus==FMER_REVERB_DECAY || focus==FMER_REVERB_MODEL)id=FMER_REVERB_MODEL;
+            else if(focus==FMER_DELAY || focus==FMER_DELAY_MS || focus==FMER_FEEDBACK || focus==FMER_DELAY_MODEL || focus==FMER_DELAY_SYNC)
+                id=s->fine_adjust?FMER_DELAY_SYNC:FMER_DELAY_MODEL;
+            else id=fmer_panel_page(s,c)==2u?(s->fine_adjust?FMER_DELAY_SYNC:FMER_DELAY_MODEL):FMER_FILTER_TYPE;
+        }
         previous=c->value[id];
         if(s->family==FMER_PANEL_PRESETS || s->family==FMER_PANEL_SAVE) {s->family=FMER_PANEL_HOME;fmer_panel_navigate(s);}
         s->focused_id=id;s->focused_knob=4;s->edited_ms=now;s->focus_active=1;
@@ -500,7 +605,7 @@ static const char *fmer_panel_page_name(const fmer_panel_t *s,const fmer_control
     case FMER_PANEL_LFO:return c->value[FMER_ENGINE]?"VA VIBRATO":p?"FM SYNC":"FM MODULATION";
     case FMER_PANEL_ARP:return p?"TIMING":"TYPE/LATCH";
     case FMER_PANEL_SEQ:{static const char *const pages[]={"STEP EDIT","PATTERNS","CHAIN MEMBERS","PLAY MODE","PERFORM","RECORD","NOTE EDIT","COPY / EDIT","SONG"};return pages[p];}
-    case FMER_PANEL_GLO:{static const char *const pages[]={"VOICE/TEMPO","MONO GLIDE","MIDI INPUT","MIDI OUTPUT","MIDI CLOCK","USB LINK","ICON LEGEND","SHORTCUTS","INFO","RESET/CLEAR"};return pages[p];}
+    case FMER_PANEL_GLO:{static const char *const pages[]={"VOICE/TEMPO","MONO GLIDE","MIDI INPUT","MIDI OUTPUT","MIDI CLOCK","USB LINK","ICON LEGEND","SHORTCUTS","INFO","RESET/CLEAR","BLUETOOTH MIDI"};return pages[p];}
     case FMER_PANEL_SAVE:return s->save_scope?"PROJECT":"INSTRUMENT";
     case FMER_PANEL_PRESETS:return s->preset_bank==2u?"BANK B SOUNDS":"BANK A SOUNDS";
     default:return c->value[FMER_ENGINE]?"VA SOUND":"FM SOUND";

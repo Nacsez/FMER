@@ -16,6 +16,13 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#ifndef FMER_STORE_AUXILIARY
+#ifdef FMER_DUAL_BANK
+#define FMER_STORE_AUXILIARY 1
+#else
+#define FMER_STORE_AUXILIARY 0
+#endif
+#endif
 
 enum {
  FMER_STORE_LO=0x97000, FMER_STORE_HI=0xE0000,
@@ -55,11 +62,11 @@ typedef struct {
 typedef struct {
  fmer_store_io_t io;
  fmer_store_entry_t slot[FMER_STORE_SLOTS];
- uint8_t cell[FMER_STORE_CELLS]; /* 0=blank, 1=ours committed, 2=foreign, 3=ours incomplete */
+ uint8_t cell[FMER_STORE_CELLS]; /* 0 blank, 1 normal, 2 foreign, 3 incomplete, 4 auxiliary, 5 auxiliary incomplete */
  uint8_t scratch[FMER_STORE_PAYLOAD_MAX];
  uint64_t generation;
  uint16_t latest_slot, valid_slots, foreign_cells, incomplete_cells, blank_cells, owned_cells;
- uint8_t mounted, cursor;
+ uint8_t mounted, cursor, auxiliary_slot, auxiliary_cells;
 } fmer_store_t;
 
 static uint16_t fmer_store_rd16(const uint8_t *p)
@@ -103,6 +110,11 @@ static void fmer_store_owner(uint32_t cell,uint8_t h[32])
  fmer_store_wr16(h+24,FMER_STORE_PAYLOAD_MAX);fmer_store_wr16(h+26,FMER_STORE_SLOTS);
  fmer_store_wr32(h+28,fmer_store_crc(h,28));
 }
+/* Older firmware quarantines this owner instead of rejecting bank metadata.
+ * Two dynamically chosen cells alternate; ordinary saves never reclaim them.
+ * No partition, sector, payload or historical owner geometry changes. */
+static void fmer_store_aux_owner(uint32_t cell,uint8_t h[32])
+{fmer_store_owner(cell,h);memcpy(h,"FMERAUX1",8);fmer_store_wr32(h+28,fmer_store_crc(h,28));}
 static int fmer_store_commit_valid(const uint8_t h[32])
 {
  return !memcmp(h,"FMERSAV1",8) && fmer_store_rd16(h+8)<FMER_STORE_SLOTS &&
@@ -131,20 +143,39 @@ static fmer_store_result_t fmer_store_mount(fmer_store_t *s,const fmer_store_io_
  callbacks=*io;memset(s,0,sizeof *s);s->io=callbacks;s->latest_slot=FMER_STORE_NO_SLOT;
  for(id=0;id<FMER_STORE_SLOTS;id++)s->slot[id].cell=FMER_STORE_NO_CELL;
  for(cell=0;cell<FMER_STORE_CELLS;cell++) {
-  int blank;
+  int blank,auxiliary=0;
   if(fmer_store_read(s,fmer_store_address(cell),head,sizeof head))return FMER_STORE_IO;
   fmer_store_owner(cell,owner);
   if(memcmp(head,owner,32)) {
+#if FMER_STORE_AUXILIARY
+   fmer_store_aux_owner(cell,owner);auxiliary=!memcmp(head,owner,32);
+#endif
+  }
+  if(memcmp(head,owner,32)) {
    blank=fmer_store_blank(s,cell);if(blank<0)return FMER_STORE_IO;
-   if(!blank) {s->cell[cell]=2;++s->foreign_cells;}else ++s->blank_cells;
+   if(!blank) {
+    s->cell[cell]=2;++s->foreign_cells;
+#if FMER_STORE_AUXILIARY
+    /* A torn auxiliary owner is NEVER erased or treated as owned. Count its
+     * recognizable prefix against the two-cell allocation ceiling instead.
+     * Ambiguous short FMER prefixes conservatively reduce startup capacity. */
+    {uint32_t k;for(k=0;k<32u;k++)if((head[k]&owner[k])!=owner[k])break;
+     /* Every partially programmed/erased owner is a bitwise superset of the
+      * intended header. Include an erased header over nonblank payload: a
+      * power cut while erasing a stale auxiliary cell must not mint a third. */
+     if(k==32u)s->auxiliary_cells++;}
+#endif
+   }else ++s->blank_cells;
    continue;
   }
-  s->cell[cell]=1;++s->owned_cells;
-  if(!fmer_store_commit_valid(head+32)) {s->cell[cell]=3;++s->incomplete_cells;continue;}
+  if(auxiliary)s->auxiliary_cells++;
+  s->cell[cell]=(uint8_t)(auxiliary?4:1);++s->owned_cells;
+  if(!fmer_store_commit_valid(head+32)) {s->cell[cell]=(uint8_t)(auxiliary?5:3);++s->incomplete_cells;continue;}
   id=fmer_store_rd16(head+40);length=fmer_store_rd16(head+42);
+  if(auxiliary && id!=32u){s->cell[cell]=2;++s->foreign_cells;--s->owned_cells;continue;}
   generation=fmer_store_rd64(head+44);crc=fmer_store_rd32(head+52);
   if(fmer_store_read(s,fmer_store_address(cell)+FMER_STORE_PAYLOAD_OFFSET,s->scratch,length))return FMER_STORE_IO;
-  if(fmer_store_crc(s->scratch,length)!=crc) {s->cell[cell]=3;++s->incomplete_cells;continue;}
+  if(fmer_store_crc(s->scratch,length)!=crc) {s->cell[cell]=(uint8_t)(auxiliary?5:3);++s->incomplete_cells;continue;}
   if(generation>s->generation) {
    s->generation=generation;s->cursor=(uint8_t)((cell+1u)%FMER_STORE_CELLS);
   }
@@ -152,7 +183,7 @@ static fmer_store_result_t fmer_store_mount(fmer_store_t *s,const fmer_store_io_
    s->cell[cell]=2;++s->foreign_cells;--s->owned_cells;continue;
   }
   if(s->slot[id].cell!=FMER_STORE_NO_CELL && s->slot[id].generation==generation &&
-     (s->slot[id].crc!=crc || s->slot[id].length!=length)) {
+     (s->slot[id].crc!=crc || s->slot[id].length!=length || (id==32u && s->auxiliary_slot!=(uint32_t)auxiliary))) {
    /* Conflicting valid records are not resolved by physical address. Preserve
     * both sectors, refuse this slot, and allow unrelated slots to work. */
    s->cell[s->slot[id].cell]=2;s->cell[cell]=2;
@@ -163,6 +194,7 @@ static fmer_store_result_t fmer_store_mount(fmer_store_t *s,const fmer_store_io_
    if(s->slot[id].cell==FMER_STORE_NO_CELL)++s->valid_slots;
    s->slot[id].cell=(uint8_t)cell;s->slot[id].length=(uint16_t)length;
    s->slot[id].crc=crc;s->slot[id].generation=generation;
+   if(id==32u)s->auxiliary_slot=(uint8_t)auxiliary;
   }
  }
  {uint64_t latest=0;
@@ -209,22 +241,29 @@ static int fmer_store_verify_bytes(fmer_store_t *s,uint32_t address,const uint8_
  }
  return 0;
 }
-static fmer_store_result_t fmer_store_save(fmer_store_t *s,uint32_t slot,const void *bytes,uint32_t length)
+static fmer_store_result_t fmer_store_save_owned(fmer_store_t *s,uint32_t slot,const void *bytes,uint32_t length,uint32_t auxiliary)
 {
  uint8_t owner[32],commit[32];uint32_t cell,i,off,n,address;uint64_t generation;
  fmer_store_entry_t *e;
  if(!s||!bytes||slot>=FMER_STORE_SLOTS||!length||length>FMER_STORE_PAYLOAD_MAX)return FMER_STORE_ARGUMENT;
  if(!s->mounted)return FMER_STORE_NOT_READY;
+ if(auxiliary && (!FMER_STORE_AUXILIARY || slot!=32u))return FMER_STORE_ARGUMENT;
  if(s->slot[slot].conflict)return FMER_STORE_VERIFY;
  if(s->generation==UINT64_MAX)return FMER_STORE_LIMIT;
  for(i=0;i<FMER_STORE_CELLS;i++) {
   cell=(s->cursor+i)%FMER_STORE_CELLS;
-  if(s->cell[cell]!=2 && !fmer_store_current_cell(s,cell))break;
+  if(s->cell[cell]!=2 && !fmer_store_current_cell(s,cell) &&
+     (auxiliary?(s->cell[cell]==4u||s->cell[cell]==5u):s->cell[cell]<4u))break;
+ }
+ if(auxiliary && i==FMER_STORE_CELLS && s->auxiliary_cells<2u)for(i=0;i<FMER_STORE_CELLS;i++){
+  cell=(s->cursor+i)%FMER_STORE_CELLS;
+  if(s->cell[cell]!=2u && s->cell[cell]<4u && !fmer_store_current_cell(s,cell))break;
  }
  if(i==FMER_STORE_CELLS)return FMER_STORE_FULL;
  if(bytes!=s->scratch)memcpy(s->scratch,bytes,length);
  address=fmer_store_address(cell);generation=s->generation+1u;
- fmer_store_owner(cell,owner);memset(commit,0xff,sizeof commit);memcpy(commit,"FMERSAV1",8);
+ if(auxiliary)fmer_store_aux_owner(cell,owner);else fmer_store_owner(cell,owner);
+ memset(commit,0xff,sizeof commit);memcpy(commit,"FMERSAV1",8);
  fmer_store_wr16(commit+8,(uint16_t)slot);fmer_store_wr16(commit+10,(uint16_t)length);
  fmer_store_wr64(commit+12,generation);fmer_store_wr32(commit+20,fmer_store_crc(s->scratch,length));
  fmer_store_wr32(commit+28,fmer_store_crc(commit,28));
@@ -247,9 +286,13 @@ static fmer_store_result_t fmer_store_save(fmer_store_t *s,uint32_t slot,const v
  e=&s->slot[slot];if(e->cell==FMER_STORE_NO_CELL)++s->valid_slots;
  e->cell=(uint8_t)cell;e->length=(uint16_t)length;e->generation=generation;e->crc=fmer_store_rd32(commit+20);
  if(s->cell[cell]==0) {--s->blank_cells;++s->owned_cells;}
- else if(s->cell[cell]==3 && s->incomplete_cells)--s->incomplete_cells;
- s->cell[cell]=1;s->generation=generation;s->latest_slot=(uint16_t)slot;
+ else if((s->cell[cell]==3||s->cell[cell]==5) && s->incomplete_cells)--s->incomplete_cells;
+ if(auxiliary && s->cell[cell]!=4u && s->cell[cell]!=5u)s->auxiliary_cells++;
+ s->cell[cell]=(uint8_t)(auxiliary?4:1);s->generation=generation;s->latest_slot=(uint16_t)slot;
+ if(slot==32u)s->auxiliary_slot=(uint8_t)auxiliary;
  s->cursor=(uint8_t)((cell+1u)%FMER_STORE_CELLS);s->mounted=1;
  return FMER_STORE_OK;
 }
+static fmer_store_result_t fmer_store_save(fmer_store_t *s,uint32_t slot,const void *bytes,uint32_t length)
+{return fmer_store_save_owned(s,slot,bytes,length,0);}
 #endif

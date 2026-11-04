@@ -1,0 +1,33 @@
+/* Original FMER regression: execute the production hash against simulated
+ * startup-copied RAM and the exact pinned interpreted RF script. No hardware. */
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "chip/ble_rf_tables.h"
+
+static uint8_t ram_text[64];
+static uint8_t relocated_script[sizeof ble_rf_prog];
+#define _rt_start ram_text
+#define _rt_end (ram_text + sizeof ram_text)
+#define ble_rf_prog relocated_script
+@FMER_ACTUAL_HASH@
+#undef ble_rf_prog
+
+int main(void)
+{
+    uint32_t baseline;
+    unsigned i;
+    memcpy(relocated_script, ble_rf_prog, sizeof ble_rf_prog);
+    for(i=0;i<sizeof ram_text;i++)ram_text[i]=(uint8_t)(i*13u);
+    baseline=rf_probe_hash();
+    for(i=0;i<sizeof ram_text;i++) {
+        ram_text[i]^=1u;assert(rf_probe_hash()!=baseline);ram_text[i]^=1u;
+    }
+    for(i=0;i<sizeof relocated_script;i++) {
+        relocated_script[i]^=1u;assert(rf_probe_hash()!=baseline);relocated_script[i]^=1u;
+    }
+    assert(rf_probe_hash()==baseline);
+    puts("RF integrity covers every executable-RAM byte and all5795 relocated script bytes");
+    return 0;
+}

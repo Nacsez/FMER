@@ -30,8 +30,8 @@ def main():
             assert page.request.get(base+'/api/health').json()['app']==launch_companion.APP
             assert launch_companion.health(server.server_port)
             page.route('**/api/presence',lambda route:route.fulfill(json={'inputs':['FM-1 Midi'],'outputs':['FM-1 Midi']}))
-            assert 'FMER Companion 735' in page.locator('footer').inner_text()
-            assert page.request.get(base+'/api/capabilities').json()['firmware_identity']=='FM-1_735'
+            assert 'FMER Companion 736' in page.locator('footer').inner_text()
+            assert page.request.get(base+'/api/capabilities').json()['firmware_identity']=='FM-1_736'
             assert 'Make room' in page.locator('#content').inner_text()
             assert page.locator('#connection').inner_text()=='Check connection'
             view('banks')
@@ -194,7 +194,23 @@ def main():
             assert page.locator('#jobRecord').get_attribute('open') is None
             page.screenshot(path=str(out/'connection-discovery-message.png'),full_page=True)
             passed('Device discovery failure names USB MIDI, distinguishes presets and gives recovery plus export')
+            outcome=companion_errors.explain('This FM-1 is running Original V16, which uses a different storage layout. No updater or firmware data was sent.')
+            page.locator('#readUnit').click();ready()
+            assert page.locator('#jobReason').inner_text()=='Original V16 needs a different installation route'
+            assert 'No updater or firmware was sent' in page.locator('#jobExplanation').inner_text()
+            assert 'Bank Export' in page.locator('#jobNext').inner_text()
+            assert page.locator('#jobRecord').get_attribute('open') is None
+            passed('V16 layout refusal explains the unchanged unit and bank-export alternative without a retry loop')
             view('firmware');assert page.locator('#installFirmware').is_disabled()
+            for profile in ('fm1-compatible-to-736-r1','fm1-compatible-to-736-r2'):
+                page.evaluate("profile=>{inspection={product:'FM-1_736',release_profile:profile,installable:true,inspection:'mock-only'};drawFirmware();}",profile)
+                page.wait_for_function("document.querySelector('#installProfile')&&!document.querySelector('#installProfile').disabled")
+                page.locator('#installProfile').select_option('A');page.locator('#installUserProfile').select_option('B')
+                before=len(requests);page.locator('#installFirmware').click();page.wait_for_selector('#confirm[open]',timeout=120000)
+                assert 'Bank A:' in page.locator('#confirmText').inner_text() and 'Bank B:' in page.locator('#confirmText').inner_text()
+                page.locator('#confirm button[value=cancel]').click();ready();assert len(requests)==before
+            page.evaluate('inspection=null;drawFirmware()')
+            passed('Both736 package revisions expose independent bank choices with reviewed cancel-before-write installation')
             package=sandbox.ROOT/'artifacts/development-721/package-release1/fmer-candidate.fwsc'
             if package.exists():
                 page.locator('#chooseFirmware').click();page.locator('#file').set_input_files(package);ready()
@@ -216,8 +232,11 @@ def main():
             with page.expect_download() as download:page.locator('#feedbackExport').click()
             feedback=out/'feedback.json';download.value.save_as(feedback);ready()
             exported=json.loads(feedback.read_text());assert exported['feedback']=={'Sequencer':'Pattern changes worked well.'}
-            assert exported['format']=='FMER-BETA-FEEDBACK'
-            passed('Optional beta feedback and sanitized summary export locally without upload')
+            assert exported['format']=='FMER-FEEDBACK'
+            assert exported['companion_revision']==2
+            assert download.value.suggested_filename == 'FMER-feedback.json'
+            assert page.locator('#heading').inner_text() == 'Feedback & support'
+            passed('Optional feedback and sanitized summary export locally without upload')
             view('backups')
             with page.expect_download() as download:page.locator('#catalogBackup').click()
             backup=out/'backup.json';download.value.save_as(backup);ready()
@@ -259,7 +278,13 @@ def main():
             assert not report['errors'];passed('390px responsive layouts and no browser script errors')
             browser.close();report['status']='passed'
     except Exception:
-        report['status']='failed';report['failure']=traceback.format_exc();raise
+        report['status']='failed';report['failure']=traceback.format_exc()
+        try:
+            report['browser_failure']=page.evaluate("({busy, failure:document.querySelector('#failure')?.textContent,notice:document.querySelector('#notice')?.textContent,dialog:document.querySelector('#confirm')?.outerHTML})")
+            page.screenshot(path=str(out/'failure.png'),full_page=True)
+        except Exception as diagnostic_error:
+            report['browser_diagnostic_error']=str(diagnostic_error)
+        raise
     finally:
         (out/'report.json').write_text(json.dumps(report,indent=2),encoding='utf8');server.shutdown();server.server_close();thread.join();print(out,flush=True)
 if __name__=='__main__':main()

@@ -3,7 +3,8 @@ from pathlib import Path
 import argparse,hashlib,json,os,socket,subprocess,sys,time,urllib.request,webbrowser
 
 ROOT=Path(__file__).resolve().parents[1]
-APP='FMER Companion 735'
+APP='FMER Companion 736'
+KNOWN_APPS=frozenset(('FMER Companion 733','FMER Companion 734','FMER Companion 735',APP))
 
 def candidate_ports():
     # Optional local test/developer isolation. Always bind loopback; normal
@@ -15,6 +16,9 @@ def candidate_ports():
     return (int(value),)
 def source_fingerprint():
     digest=hashlib.sha256()
+    for name in ('tools/companion_recovery.py','tools/companion_recovery_worker.py','host/companion_recovery.js','recovery/rom-source-loader.bin'):
+        path=ROOT/name
+        if path.is_file():digest.update(name.encode());digest.update(path.read_bytes())
     for name in ('tools/release_firmware.py','tools/fm1_flash_transport.py','firmware/releases/catalog.json'):
         path=ROOT/name
         if path.is_file():digest.update(name.encode());digest.update(path.read_bytes())
@@ -22,7 +26,7 @@ def source_fingerprint():
         digest.update(path.encode());digest.update((ROOT/path).read_bytes())
     for path in sorted((ROOT/'host/help').glob('*')):
         if path.is_file():digest.update(path.name.encode());digest.update(path.read_bytes())
-    for name in ('tools/companion_units.py','host/companion_units.js','tools/fm1_native_bridge_v28.py','tools/fm1_native_state_v12.py','host/classic_loadout.json','tools/companion_loadouts.py','tools/companion_install_loadout.py','host/companion_loadouts.js','host/loadout_profiles.json','tools/companion_community.py','tools/companion_soundpacks.py','host/firmware_compatibility.json','third_party/oem_v15/voices.json'):
+    for name in ('tools/companion_units.py','host/companion_units.js','tools/fm1_native_bridge_v28.py','tools/fm1_native_bridge_v29.py','tools/fm1_native_state_v12.py','host/classic_loadout.json','tools/companion_loadouts.py','tools/companion_install_loadout.py','host/companion_loadouts.js','host/loadout_profiles.json','tools/companion_community.py','tools/companion_soundpacks.py','host/firmware_compatibility.json','third_party/oem_v15/voices.json'):
         path=ROOT/name
         digest.update(name.encode());digest.update(path.read_bytes())
     return digest.hexdigest()
@@ -47,7 +51,7 @@ def launch(open_browser=True):
             try:
                 with urllib.request.urlopen(f'http://127.0.0.1:{port}/api/health',timeout=.4) as response:value=json.load(response)
                 if value.get('data_root')==str(Path(os.environ['FMER_DATA_DIR']).resolve()):
-                    if value.get('app')!=APP:raise RuntimeError('Another application owns this library.')
+                    if value.get('app') not in KNOWN_APPS:raise RuntimeError('Another application owns this library.')
                     request=urllib.request.Request(f'http://127.0.0.1:{port}/api/quit',data=b'{}',headers={'Content-Type':'application/json'})
                     try:
                         with urllib.request.urlopen(request,timeout=12) as reply:json.load(reply)

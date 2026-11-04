@@ -8,12 +8,15 @@
 #if defined(FMER_DEVICE) && !defined(_MSC_VER)
 #define FMER_DSP_HOT __attribute__((section(".ram_text.dsp")))
 #define FMER_SAMPLE_INLINE inline __attribute__((always_inline))
+#define FMER_LAMBDA_INLINE __attribute__((always_inline))
 #elif defined(FMER_DEVICE)
 #define FMER_DSP_HOT
 #define FMER_SAMPLE_INLINE __forceinline
+#define FMER_LAMBDA_INLINE
 #else
 #define FMER_DSP_HOT
 #define FMER_SAMPLE_INLINE inline
+#define FMER_LAMBDA_INLINE
 #endif
 
 // Supported by the pinned pi32v2 Clang compiler. Other host compilers retain

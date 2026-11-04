@@ -1,3 +1,14 @@
+## 30 October 2026 development736 update
+
+See [Expressions3 and complementary banks](LOADOUTS_736.md). Five named64-slot
+profiles now cover224 original sounds. Balanced retains the approved64 instruments
+and exact order; all192 previous sound records are unchanged. The32 additions
+expand percussion, arpeggio colors and textures. Selecting two included flavors
+can propose a duplicate-free pair with an exact slot-by-slot review. Balanced
+adapts to the specialist in either bank. Custom profiles and intentional identical
+copies remain exact. Actual paired bytes are preserved in deployment manifests.
+Local only; these changes do not replace published735 packages.
+
 ## 24 October 2026 development735 update
 
 Current names are Bank A (old DEFAULT, device64..127) and Bank B (old USER,

@@ -19,6 +19,15 @@ constexpr unsigned tank_lengths[4][8] = {
     {1117,1283,1423,1553,1669,1789,1907,2039},
     {613,809,1013,1217,1429,1627,1823,2017}};
 constexpr unsigned diffuser_lengths[4] = {149,211,263,293};
+// Keep the original arithmetic and pow call shared by startup preparation and
+// the unrestricted floating-point API. This is a memoization, not a quantized
+// approximation: noncanonical decays retain the original calculation.
+void calculate_tank_gains(ReverbModel model, float decay, std::array<float,8>& gains) noexcept {
+    const float extension=model==ReverbModel::hall?1.2f:model==ReverbModel::cloud?1.5f:1.f;
+    const float t60=.3f+7.7f*decay*decay*extension;
+    for(unsigned i=0;i<8;++i) gains[i]=std::pow(.001f,
+        static_cast<float>(tank_lengths[static_cast<unsigned>(model)][i])/(sample_rate*t60));
+}
 // Explicit fixed-size bit copies avoid library calls under the audited target
 // toolchain's -fno-builtin policy; no aliasing or union-punning assumptions.
 FMER_SAMPLE_INLINE std::uint32_t float_bits(float value) noexcept {
@@ -192,6 +201,11 @@ struct Effects::Impl {
     std::array<std::array<float,293>,4> diffusers{};
     std::array<unsigned,4> diffuse_position{}, diffuse_filled{};
     std::array<float,8> damping{}, tank_gain{}, tank_phase{};
+    // 12,928 bytes in this instance's startup allocation. Prepare every UI
+    // model/percent combination before audio starts, so the first live switch
+    // is bounded too. Reset/reinit preserve these fixed-sample-rate values.
+    std::array<std::array<std::array<float,8>,101>,4> canonical_tank_gain{};
+    bool canonical_tank_gain_ready{};
     std::array<unsigned,8> tank_distance{};
     std::array<float,8> tank_fraction{};
     unsigned tank_control_left{};
@@ -202,11 +216,22 @@ struct Effects::Impl {
     std::array<EffectKind, 6> active_order{};
     std::size_t active_stages{};
     float chorus_phase{}, phaser_phase{}, filter_state{}, filter_state2{};
+    // Cache the original rounded expressions between parameter edits. Keep
+    // the 32-sample endpoint expression separate: multiplying an already
+    // rounded one-sample increment would not preserve every float result.
+    float chorus_increment{}, phaser_increment{}, phaser_future_increment{};
     float filter_g{6.7f}, filter_k{1.41421356f}, target_g{6.7f}, target_k{1.41421356f};
     float delay_frames{11025.0f}, delay_from{11025.0f}, delay_to{11025.0f};
     unsigned delay_crossfade{};
     float echo_tone{}, reverb_mix{}, delay_mix{}, feedback{}, damping_amount{.5f};
     bool started{}, coefficients_valid{};
+    // A short output-only bridge removes discontinuities when a topology or
+    // unsmoothed control changes. It never enters a feedback ring and does not
+    // render a second chain. Track the wet contribution so dry note attacks
+    // remain intact even when a control edit and note-on share a sample.
+    float last_wet{}, edit_offset{};
+    unsigned edit_remaining{};
+    bool edit_pending{};
     float drive_gain{1}, drive_denominator{1};
 #if defined(FMER_DEVICE)
     float phaser_coefficient{}, phaser_delta{};
@@ -303,7 +328,7 @@ struct Effects::Impl {
             chorus[chorus_position] = input;
             if (chorus_filled < chorus.size()) ++chorus_filled;
             if (++chorus_position == chorus.size()) chorus_position = 0;
-            chorus_phase += p.chorus_rate_hz / sample_rate;
+            chorus_phase += chorus_increment;
             if (chorus_phase >= 1) chorus_phase -= 1;
             return input + (.5f * p.chorus) * (modulated - input);
         }
@@ -325,7 +350,7 @@ struct Effects::Impl {
                 // Phase endpoints every32samples, interpolated between.
                 // State survives chunk boundaries and resets with the effect.
                 phaser_coefficient = coefficient_at(phaser_phase);
-                float future = phaser_phase + 32.0f * p.phaser_rate_hz / sample_rate;
+                float future = phaser_phase + phaser_future_increment;
                 if (future >= 1.0f) future -= 1.0f;
                 phaser_delta = (coefficient_at(future) - phaser_coefficient) / 32.0f;
                 phaser_control_left = 32;
@@ -343,7 +368,7 @@ struct Effects::Impl {
                 state = quiet(wet - coefficient * output);
                 wet = output;
             }
-            phaser_phase += p.phaser_rate_hz / sample_rate;
+            phaser_phase += phaser_increment;
             if (phaser_phase >= 1) phaser_phase -= 1;
             return input + (.5f * p.phaser) * (wet - input);
         }
@@ -422,6 +447,13 @@ bool Effects::init(std::uint32_t sample_rate_hz) noexcept {
         ++impl_->counters.rejected_parameters;
         return false;
     }
+    if(!impl_->canonical_tank_gain_ready) {
+        for(unsigned model=0;model<4;++model)
+            for(unsigned percent=0;percent<=100;++percent)
+                calculate_tank_gains(static_cast<ReverbModel>(model),static_cast<float>(percent)*.01f,
+                                     impl_->canonical_tank_gain[model][percent]);
+        impl_->canonical_tank_gain_ready=true;
+    }
     reset();
     return true;
 }
@@ -432,6 +464,24 @@ bool Effects::set_parameters(const EffectParameters& parameters) noexcept {
         return false;
     }
     const auto& previous = impl_->parameters;
+    const bool discontinuous = parameters.order != previous.order ||
+        parameters.filter_mode != previous.filter_mode ||
+        parameters.reverb_model != previous.reverb_model ||
+        parameters.delay_model != previous.delay_model ||
+        parameters.drive != previous.drive || parameters.chorus != previous.chorus ||
+        parameters.phaser != previous.phaser ||
+        parameters.chorus_depth != previous.chorus_depth ||
+        parameters.chorus_rate_hz != previous.chorus_rate_hz ||
+        parameters.phaser_depth != previous.phaser_depth ||
+        parameters.phaser_rate_hz != previous.phaser_rate_hz ||
+        ((parameters.delay == 0) != (previous.delay == 0)) ||
+        ((parameters.reverb == 0) != (previous.reverb == 0)) ||
+        ((parameters.cutoff_hz == 20000 && !parameters.resonance && parameters.filter_mode == FilterMode::low_pass) !=
+         (previous.cutoff_hz == 20000 && !previous.resonance && previous.filter_mode == FilterMode::low_pass));
+    if (impl_->started && discontinuous) {
+        impl_->edit_pending = true;
+        impl_->edit_remaining = 256;
+    }
     // Disabling a stage discards its tail; re-enabling never resurrects old audio.
     if (parameters.cutoff_hz == 20000 && parameters.resonance == 0 && parameters.filter_mode == FilterMode::low_pass)
         impl_->clear(EffectKind::filter);
@@ -452,16 +502,25 @@ bool Effects::set_parameters(const EffectParameters& parameters) noexcept {
         impl_->drive_gain = 1 + 15 * parameters.drive;
         impl_->drive_denominator = soft_clip(impl_->drive_gain);
     }
+    if(!impl_->coefficients_valid || parameters.chorus_rate_hz!=previous.chorus_rate_hz)
+        impl_->chorus_increment=parameters.chorus_rate_hz/sample_rate;
+    if(!impl_->coefficients_valid || parameters.phaser_rate_hz!=previous.phaser_rate_hz) {
+        impl_->phaser_increment=parameters.phaser_rate_hz/sample_rate;
+        impl_->phaser_future_increment=32.0f*parameters.phaser_rate_hz/sample_rate;
+    }
 #if defined(FMER_DEVICE)
     if (parameters.phaser_rate_hz != previous.phaser_rate_hz || parameters.phaser_depth != previous.phaser_depth)
         impl_->phaser_control_left = 0;
 #endif
     impl_->delay_frames = sample_rate * parameters.delay_ms / 1000;
     if(!impl_->coefficients_valid || parameters.reverb_decay!=previous.reverb_decay || parameters.reverb_model!=previous.reverb_model) {
-        const float extension=parameters.reverb_model==ReverbModel::hall?1.2f:parameters.reverb_model==ReverbModel::cloud?1.5f:1.f;
-        const float t60=.3f+7.7f*parameters.reverb_decay*parameters.reverb_decay*extension;
-        for(unsigned i=0;i<8;++i) impl_->tank_gain[i]=std::pow(.001f,
-            static_cast<float>(tank_lengths[static_cast<unsigned>(parameters.reverb_model)][i])/(sample_rate*t60));
+        // valid() has bounded finite decay to [0,1] before this conversion.
+        const auto percent=static_cast<unsigned>(parameters.reverb_decay*100.f+.5f);
+        if(impl_->canonical_tank_gain_ready && percent<=100 &&
+           parameters.reverb_decay==static_cast<float>(percent)*.01f)
+            impl_->tank_gain=impl_->canonical_tank_gain[static_cast<unsigned>(parameters.reverb_model)][percent];
+        else
+            calculate_tank_gains(parameters.reverb_model,parameters.reverb_decay,impl_->tank_gain);
     }
     impl_->parameters = parameters;
     impl_->coefficients_valid = true;
@@ -496,15 +555,21 @@ FMER_DSP_HOT void Effects::process(float* mono, std::size_t frames) noexcept {
     if (!mono && frames != 0) { ++impl_->counters.rejected_buffers; return; }
     if(frames) impl_->started=true;
     std::array<float,6> peaks{};
+    // These values are observed only between single-owner process calls.
+    // Keep their exact sample-order recurrence while avoiding a global
+    // load/store for each sample through the writable output-buffer alias.
+    float peak_input=impl_->counters.peak_input,peak_output=impl_->counters.peak_output;
+    float last_wet=impl_->last_wet;
     for (std::size_t i = 0; i < frames; ++i) {
         float value = mono[i];
         bool clipped = false;
         if (!finite_float(value)) { value = 0; ++impl_->counters.sanitized_samples; }
-        impl_->counters.peak_input = std::max(impl_->counters.peak_input, magnitude(value));
+        peak_input = std::max(peak_input, magnitude(value));
         if (value < -1 || value > 1) {
             value = std::clamp(value, -1.0f, 1.0f);
             clipped = true;
         }
+        const float input = value;
         for (std::size_t stage = 0; stage < impl_->active_stages; ++stage) {
             const float dry=value;const auto kind=impl_->active_order[stage];
             value = impl_->apply(kind, value);
@@ -516,11 +581,20 @@ FMER_DSP_HOT void Effects::process(float* mono, std::size_t frames) noexcept {
             // this through the bounded feedback paths in the tested contract.
             value = 0; ++impl_->counters.sanitized_samples;
             for (const auto stage : impl_->parameters.order) impl_->clear(stage);
+            impl_->edit_remaining = 0; impl_->edit_pending = false;
         }
         // Preserve exact bypass. Active sends/resonance can add headroom:
         // a bounded soft knee catches peaks, counted separately from bad input.
         if(impl_->active_stages && magnitude(value)>.9f) {
             ++impl_->counters.limited_samples; value=output_knee(value);
+        }
+        if (impl_->edit_remaining) {
+            if (impl_->edit_pending) {
+                impl_->edit_offset = last_wet - (value - input);
+                impl_->edit_pending = false;
+            }
+            value += impl_->edit_offset * (static_cast<float>(impl_->edit_remaining) / 256.f);
+            --impl_->edit_remaining;
         }
         if (value < -1 || value > 1) {
             value = std::clamp(value, -1.0f, 1.0f);
@@ -532,8 +606,11 @@ FMER_DSP_HOT void Effects::process(float* mono, std::size_t frames) noexcept {
             value=std::clamp(value,-output_ceiling,output_ceiling);
         }
         mono[i] = value;
-        impl_->counters.peak_output = std::max(impl_->counters.peak_output, magnitude(value));
+        last_wet = value - input;
+        peak_output = std::max(peak_output, magnitude(value));
     }
+    impl_->last_wet=last_wet;
+    impl_->counters.peak_input=peak_input;impl_->counters.peak_output=peak_output;
     impl_->counters.processed_frames += frames;
     const float decay=1.f/(1.f+static_cast<float>(frames)/6615.f);
     for(unsigned i=0;i<6;++i)impl_->activity[i]=std::max(peaks[i],impl_->activity[i]*decay);
@@ -542,6 +619,8 @@ FMER_DSP_HOT void Effects::process(float* mono, std::size_t frames) noexcept {
 void Effects::reset() noexcept {
     for (const auto stage : impl_->parameters.order) impl_->clear(stage);
     impl_->counters = {}; impl_->started=false;
+    impl_->last_wet = impl_->edit_offset = 0;
+    impl_->edit_remaining = 0; impl_->edit_pending = false;
     impl_->activity.fill(0);
     // Synchronize smoothed parameters without allocating or clearing arrays.
     const auto p=impl_->parameters; set_parameters(p);

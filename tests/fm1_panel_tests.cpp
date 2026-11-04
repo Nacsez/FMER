@@ -85,7 +85,7 @@ int main(){
   }
  require(!fmer_panel_stored_only(14) && !fmer_panel_stored_only(140) && fmer_panel_stored_only(136),"audible AMS and AMD are enabled while unsupported oscillator sync stays explicit");
  p.family=FMER_PANEL_GLO;p.page[p.family]=2;
- require(fmer_panel_pages(FMER_PANEL_GLO,0)==10 && fmer_panel_knob_id(&p,0,&c)==FMER_MIDI_CHANNEL,"receive channel stays on musical MIDI INPUT page before maintenance");
+ require(fmer_panel_pages(FMER_PANEL_GLO,0)==11 && fmer_panel_knob_id(&p,0,&c)==FMER_MIDI_CHANNEL,"receive channel stays on musical MIDI INPUT page before maintenance");
  for(unsigned knob=1;knob<4;++knob)require(fmer_panel_knob_id(&p,knob,&c)==FMER_PANEL_INVALID,"MIDI page does not invent unavailable routing controls");
  p.family=FMER_PANEL_FX;p.page[p.family]=0;
  require(fmer_panel_knob_id(&p,0,&c)==FMER_CUTOFF && fmer_panel_knob_id(&p,1,&c)==FMER_FX_RESONANCE &&
@@ -246,7 +246,7 @@ int main(){
  fmer_panel_encoder(&p,2,1,&c,9103);require(p.save_slot==0 && p.slot_index==15,"project browse wraps sixteen without mutating frozen request");
  fmer_panel_encoder(&p,5,-1,&c,9104);fmer_panel_button(&p,3,&c,9105);
  require(p.storage_scope_request==0 && p.slot_index==64,"return to sound scope retains exact DEFAULT bank destination");
- require(FMER_GLO_INFO+1==FMER_GLO_RESET && FMER_GLO_RESET+1==fmer_panel_pages(FMER_PANEL_GLO,0),"info and reset occupy final two menu pages");
+ require(fmer_panel_next_page(FMER_PANEL_GLO,FMER_GLO_INFO,1,&c)==FMER_GLO_RESET && fmer_panel_next_page(FMER_PANEL_GLO,FMER_GLO_RESET,1,&c)==FMER_GLO_VOICE,"info and reset occupy final two menu pages");
 
  require(fmer_delay_time(1,327,500000)==500 && fmer_delay_time(3,327,500000)==250,"quarter and eighth notes follow120BPM");
  require(fmer_delay_time(2,327,500000)==375 && fmer_delay_time(4,327,500000)==167,"dotted and triplet divisions round to actual milliseconds");
@@ -256,8 +256,8 @@ int main(){
  require(fmer_panel_button(&p,13,&c,9200)==FMER_TRANSPORT_ARP_RECORD && p.family==FMER_PANEL_ARP,"REC from ARP captures generated notes without navigating away");
  p.family=FMER_PANEL_FX;p.page[p.family]=2;c.value[FMER_DELAY_SYNC]=0;
  require(fmer_panel_knob_id(&p,0,&c)==FMER_DELAY_MS,"free mode retains millisecond knob");
- fmer_panel_encoder(&p,1,1,&c,9201);
- require(c.value[FMER_DELAY_SYNC]==1 && fmer_panel_knob_id(&p,0,&c)==FMER_DELAY_SYNC,"algorithm selects sync and K1 follows musical divisions");
+ p.fine_adjust=1;fmer_panel_encoder(&p,1,1,&c,9201);p.fine_adjust=0;
+ require(c.value[FMER_DELAY_SYNC]==1 && fmer_panel_knob_id(&p,0,&c)==FMER_DELAY_SYNC,"SEL algorithm selects sync and K1 follows musical divisions");
  p.family=FMER_PANEL_GLO;p.page[p.family]=FMER_GLO_VOICE;c.value[FMER_SEQ_MODE]=1;c.value[FMER_VOICE_BUDGET]=4;
  require(fmer_panel_knob_id(&p,0,&c)==FMER_SEQ_MODE,"Global exposes synth/four-track mode directly");
  require(fmer_panel_encoder(&p,4,1,&c,9500)==0 && c.value[FMER_SEQ_MODE]==1 && c.value[FMER_VOICE_BUDGET]==4,"Voices cannot leave four-track mode");
@@ -335,5 +335,77 @@ int main(){
   require(!fmer_panel_encoder(&p,encoder,-100,&c,13002),"mode selection saturates rather than wrapping");
   require(fmer_panel_encoder(&p,encoder,100,&c,13003) && !std::memcmp(&before,&c,sizeof c) && !p.audition_request,"fast explicit mode sweep returns four-track allocator without changing patch data");
  }
- std::puts("FMER734 panel PASS: mode-aware section landing, reversible pages, explicit 1V/4V/4T, instant banks and bounded controls");
+ // FX recipe follows the touched effect, independently of amount and timing.
+ p.family=FMER_PANEL_FX;p.page[p.family]=0;p.fine_adjust=0;p.focused_id=FMER_REVERB;
+ c.value[FMER_REVERB_MODEL]=0;c.value[FMER_FILTER_TYPE]=0;c.value[FMER_DELAY_MODEL]=0;
+ require(fmer_panel_encoder(&p,1,1,&c,14000) && c.value[FMER_REVERB_MODEL]==1 && c.value[FMER_FILTER_TYPE]==0,"ALG changes touched reverb without changing filter");
+ p.focused_id=FMER_DELAY;c.value[FMER_DELAY_SYNC]=0;
+ require(fmer_panel_encoder(&p,1,1,&c,14001) && c.value[FMER_DELAY_MODEL]==1 && c.value[FMER_DELAY_SYNC]==0,"ALG selects delay color independently of timing");
+ p.fine_adjust=1;require(fmer_panel_encoder(&p,1,1,&c,14002) && c.value[FMER_DELAY_SYNC]==1 && c.value[FMER_DELAY_MODEL]==1,"SEL ALG selects delay musical division");
+ p.fine_adjust=0;p.page[p.family]=2;p.focused_id=FMER_REVERB_DECAY;
+ require(fmer_panel_encoder(&p,1,1,&c,14003) && c.value[FMER_REVERB_MODEL]==2,"reverb decay focus still selects its own flavor");
+ p.page[p.family]=1;p.focused_id=FMER_DRIVE;p.performance_request=0;
+ require(!fmer_panel_encoder(&p,1,1,&c,14004) && !p.performance_request,"Drive cannot accidentally change chorus recipe");
+ // Radio navigation is independent of the instrument and musical clock. The
+ // selected device is frozen by full address AND address kind, not row/name.
+ fmer_panel_t radio;fmer_panel_init(&radio);radio.family=FMER_PANEL_GLO;radio.page[radio.family]=FMER_GLO_BLUETOOTH;
+ auto musical=c;auto routing=radio.midi;
+ fmer_panel_button(&radio,3,&c,15000);require(!radio.bluetooth.request,"radio-disabled builds expose no pretend pairing command");
+ fmer_panel_encoder(&radio,2,1,&c,15001);require(radio.bluetooth.mode==FMER_BT_OFF,"unavailable radio mode is inert");
+ radio.bluetooth.available=1;radio.bluetooth.own_suffix=0xA7B9;
+ fmer_panel_encoder(&radio,2,1,&c,15002);
+ require(radio.bluetooth.mode==FMER_BT_DISCOVERABLE && radio.bluetooth.active_mode==FMER_BT_OFF && !radio.bluetooth.request,"mode browsing cannot start a radio");
+ fmer_panel_button(&radio,3,&c,15003);require(radio.bluetooth.request==FMER_BT_REQUEST_DISCOVERABLE,"SEL explicitly requests discoverability");
+ radio.bluetooth.request=0;radio.bluetooth.active_mode=FMER_BT_DISCOVERABLE;radio.bluetooth.state=FMER_BT_STATE_DISCOVERABLE;
+ require(fmer_panel_ble_action(&radio)==FMER_BT_REQUEST_OFF,"discoverable unit can turn off without musical changes");
+ fmer_panel_encoder(&radio,2,1,&c,15004);fmer_panel_button(&radio,3,&c,15005);
+ require(radio.bluetooth.request==FMER_BT_REQUEST_FIND && radio.bluetooth.select_pending && !radio.bluetooth.peer_valid,"fresh Find request explicitly permits one initial peer snapshot");
+ radio.bluetooth.request=0;radio.bluetooth.active_mode=FMER_BT_FIND;radio.bluetooth.state=FMER_BT_STATE_SEARCHING;
+ const uint8_t peer1[]={0x34,0x12,1,2,3,0xc4},peer2[]={0x45,0x23,1,2,3,0xc4};
+ fmer_panel_ble_peer_update(&radio,0,0,nullptr,0,nullptr);
+ require(radio.bluetooth.select_pending && !radio.bluetooth.peer_valid && fmer_panel_ble_action(&radio)==FMER_BT_REQUEST_NONE,"empty initial scan does not invent or silently connect a peer");
+ fmer_panel_ble_peer_update(&radio,0,2,peer1,1,"Fmer peer one");
+ require(radio.bluetooth.peer_valid && !std::memcmp(radio.bluetooth.peer_address,peer1,6) && !std::strcmp(radio.bluetooth.peer_name,"FMER PEER ONE"),"first fresh row captures a bounded readable peer identity");
+ require(fmer_panel_ble_action(&radio)==FMER_BT_REQUEST_CONNECT,"fresh displayed identity can be deliberately connected");
+ fmer_panel_ble_peer_update(&radio,0,2,peer2,1,"Fmer peer one");
+ require(!radio.bluetooth.peer_valid && radio.bluetooth.error==FMER_BT_ERROR_LIST_CHANGED && fmer_panel_ble_action(&radio)==FMER_BT_REQUEST_NONE,"same-name replacement at the same row cannot redirect a connection");
+ fmer_panel_button(&radio,3,&c,15006);require(!radio.bluetooth.request,"SEL refuses stale displayed row");
+ fmer_panel_encoder(&radio,3,1,&c,15007);require(radio.bluetooth.row==1 && radio.bluetooth.select_pending,"K2 explicitly selects another row");
+ fmer_panel_ble_peer_update(&radio,0,2,peer1,1,"OTHER");require(!radio.bluetooth.peer_valid,"unselected scan update cannot replace requested row");
+ fmer_panel_ble_peer_update(&radio,1,2,peer2,1,"Fmer peer one");
+ fmer_panel_button(&radio,3,&c,15008);require(radio.bluetooth.request==FMER_BT_REQUEST_CONNECT && radio.bluetooth.peer_row==1 && !std::memcmp(radio.bluetooth.peer_address,peer2,6),"connect freezes the exact selected full address");
+ radio.bluetooth.request=0;fmer_panel_ble_peer_update(&radio,1,2,peer2,0,"Fmer peer one");
+ require(!radio.bluetooth.peer_valid && radio.bluetooth.error==FMER_BT_ERROR_LIST_CHANGED,"address kind is part of peer identity");
+ fmer_panel_encoder(&radio,1,1,&c,15009);require(radio.bluetooth.row==0 && radio.bluetooth.select_pending,"ALGORITHM also selects units without altering the patch algorithm");
+ fmer_panel_ble_peer_update(&radio,0,1,peer1,1,"1234567890123456789012345");
+ require(std::strlen(radio.bluetooth.peer_name)==16,"long advertising names cannot overrun the panel snapshot");
+ fmer_panel_ble_peer_update(&radio,0,0,nullptr,0,nullptr);
+ require(!radio.bluetooth.peer_valid && !radio.bluetooth.select_pending && radio.bluetooth.error==FMER_BT_ERROR_LIST_CHANGED,"expired peer requires explicit re-selection");
+ radio.bluetooth.state=FMER_BT_STATE_CONNECTING;radio.bluetooth.error=0;
+ require(fmer_panel_ble_action(&radio)==FMER_BT_REQUEST_DISCONNECT,"connection attempt has an explicit cancel action");
+ radio.bluetooth.state=FMER_BT_STATE_READY;
+ require(fmer_panel_ble_action(&radio)==FMER_BT_REQUEST_DISCONNECT,"ready link offers disconnect independently of its clock role");
+ fmer_panel_button(&radio,8,&c,15010);require(radio.family==FMER_PANEL_HOME && !radio.bluetooth.request,"HOME leaves an active session untouched");
+ radio.family=FMER_PANEL_GLO;radio.page[radio.family]=FMER_GLO_BLUETOOTH;
+ require(!std::memcmp(&routing,&radio.midi,sizeof routing),"pairing alone never changes musical routing");
+ for(unsigned encoder:{4u,5u})for(int movement:{1,-1,2,-2,7,-7}){
+  auto old=radio.midi;auto revision=radio.midi_revision;auto peer=radio.bluetooth;
+  const unsigned id=encoder==4?FMER_MIDI_CLOCK_SOURCE:FMER_MIDI_ROUTE;
+  fmer_panel_encoder(&radio,encoder,movement,&c,15011);
+  require(radio.family==FMER_PANEL_GLO && radio.page[radio.family]==FMER_GLO_BLUETOOTH,"Bluetooth rotary edits never jump to another page");
+  require(radio.midi.value[id]==fmer_panel_wrap(old.value[id],movement,4) && radio.midi_revision==revision+1,"inline MIDI selector publishes the exact named choice");
+  for(unsigned other=0;other<8;other++)if(other!=id)require(radio.midi.value[other]==old.value[other],"inline control cannot silently change transport, send-clock or another route");
+  require(radio.bluetooth.state==peer.state && radio.bluetooth.active_mode==peer.active_mode && !radio.bluetooth.request,"musical settings do not interrupt or request pairing");
+  fmer_panel_encoder(&radio,encoder,-movement,&c,15012);
+  require(!std::memcmp(&old,&radio.midi,sizeof old),"reversing the same turn restores the exact previous choice");
+ }
+ require(!std::memcmp(&musical,&c,sizeof c) && !std::memcmp(&routing,&radio.midi,sizeof routing),"reversed inline edits preserve musical state");
+ radio.bluetooth.available=0;radio.midi.value[FMER_MIDI_CLOCK_SOURCE]=2;
+ fmer_panel_encoder(&radio,4,1,&c,15013);require(radio.midi.value[FMER_MIDI_CLOCK_SOURCE]==0 && radio.page[radio.family]==FMER_GLO_BLUETOOTH,"unavailable radio cannot select an unavailable BLE clock through this page");
+ unsigned gp=FMER_GLO_VOICE;bool seen[11]{};
+ for(unsigned n=0;n<11;n++) {require(gp<11 && !seen[gp],"GLO navigation visits every page once");seen[gp]=true;
+    require(fmer_panel_page_ordinal(FMER_PANEL_GLO,gp)==n+1,"heading ordinal agrees with visual navigation order");
+    unsigned next=fmer_panel_next_page(FMER_PANEL_GLO,gp,1,&c);require(fmer_panel_next_page(FMER_PANEL_GLO,next,-1,&c)==gp,"GLO reverse navigation retraces the visible order");gp=next;}
+ require(gp==FMER_GLO_VOICE && fmer_panel_next_page(FMER_PANEL_GLO,FMER_GLO_USB_LINK,1,&c)==FMER_GLO_BLUETOOTH,"Bluetooth sits beside USB link without changing stable page IDs");
+ std::puts("FMER736 panel PASS: guarded peer selection, musical routing isolation and bounded controls");
 }

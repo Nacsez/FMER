@@ -9,7 +9,13 @@
 extern "C" {
 #endif
 int fmer_dsp_init(void);
+/* External source ownership: USB=1, TRS=2, keyboard=3, sequencer=4,
+ * arpeggiator=5, BLE=6. Only1/2/3/6 are valid public MIDI ingress. */
 void fmer_dsp_midi(uint8_t status, uint8_t data1, uint8_t data2, uint8_t source);
+/* Audio-owner call on physical link/session change, after stale RX is drained.
+ * Releases only source1/2/6 notes; stops generators only if that link supplied
+ * their clock. Never aliases sequencer or arp ownership. */
+void fmer_dsp_input_disconnected(uint8_t source);
 void fmer_dsp_panic(void);
 int fmer_dsp_patch(const uint8_t *vced, uint32_t length);
 int fmer_dsp_parameter(uint32_t id, uint32_t value);

@@ -1,3 +1,59 @@
+## 30 October 2026: stock-derived DC-DC startup experiment
+
+The sixth isolated probe adds the already audited stock-derived DC-DC switching
+and tune values at P33 offsets 0/7/8 to the previous RAM radio experiment. It
+uses reviewed source helpers and bounded exact readback, not an executed vendor
+binary or a new runtime dependency. The production package/source pins remain
+unchanged. The successful 163,927 us startup is separate from radio link or
+loaded-audio qualification. Source and binary evidence remain under ignored
+research artifacts, indexed by evidence/bluetooth-736-startup-20261030.json.
+
+## 30 October 2026: isolated V15 power comparison
+
+A static audit of the already acquired public V15 resource verified the actual
+P33 bitfield helper and startup writes for final VDC14/SYSVDD fields 7/15, plus
+the DC-DC sequence. Its exact package SHA is
+`db1642b2b6fa5c2cccb11ffd13878068bb28601678d3644049f99dc40e7edb8a`.
+Existing resource/component notices apply; no vendor firmware executed and no
+new payload entered the production build. Exact bytes, decoder, analysis-only
+ELF wrappers and disassembly stay in ignored research artifacts.
+
+The isolated ramp helper derives from the already pinned GPL-3.0-only BSP supply
+helpers, with stricter bounded readback failure handling. It does not import the
+whole power policy, change PLL/DC-DC setup or establish a new production runtime
+dependency. The owner-authorized physical probe did not solve RF initialization.
+See evidence/bluetooth-736-power-probe-20261030.json and its source audit receipt.
+
+## 30 October 2026: optional source-only BLE and original Expressions3
+
+The local736 experiment incorporates the reviewed subset in
+`third_party/ble_own/`, pinned to fm1-base
+`d8ff8f41aa511e03d70a7c565c9fa0f1dd18ae2f` and felucca-bsp
+`305c372c3ec18f3917744e608998a0d7fd700135`. Its PROVENANCE.json records55
+upstream source/test/license inputs, their URLs and hashes, plus the documented
+fixed-DMA startup-arena adaptation's original and modified hashes. No upstream
+build/installer scripts, vendor radio archive, private ROM or A2DP binary is used.
+
+The Optimist BLE stack/driver offers GPL-3.0-only OR MPL-2.0; FMER selects GPL.
+The unchanged `chip/fm1_cc.h` compiler helper retains MPL-2.0 with its source and
+notices. Public `ble_rf_tables_v15.h` and `fm1_rf_cal.h` retain Apache-2.0 and the
+JieLi/M-VAVE attribution. Do not replace these component terms with a blanket
+GPL header. See third_party/ble_own/NOTICE, UPSTREAM-LICENSING.md,
+UPSTREAM-BSP-NOTICE, LICENSES and docs/release/BLUETOOTH_736.md. The source ZIP
+includes the complete reviewed subset and license records; ignored experimental
+executables and radio probes are excluded. Ordinary builds leave radio disabled.
+
+Optional bench GATT testing uses Bleak3.0.2 (MIT) in an isolated local environment.
+It is a host diagnostic dependency, not bundled in the Companion, firmware or
+end-user runtime. It does not change the established Windows MIDI backend and
+its presence is not evidence of successful pairing. Keep exact installation and
+bench receipts in the radio artifacts; do not install machine-wide as a shortcut.
+
+Expressions3 adds32 independently authored FM recipes to the existing192; no
+OEM/V16 voices, samples or third-party preset material were imported. The existing
+NumPy2.4.3 measurement dependency and browser-native WAV playback remain unchanged.
+Original recipes, pairing implementation and associated tools remain GPL-3.0-only.
+
 ## 2026-10-20 - OEM V15 sound resource
 
 Added only128 packed FM voices from the pinned Apache-2.0 public OriginalV15 resource, with complete publisher notices under third_party/oem_v15. No private dump or third-party executable is bundled. The original FMER parser/adapter uses the already-reviewed Felucca/SLOOP/JIANT protocol references; no new runtime dependency or upstream script executes.
@@ -313,6 +369,24 @@ research pages supply concepts only, not copied patch data.
 Pinned joakimeriksson/fm1-emu at db8d472e62f35d18e392e3abc66474daed65ffe9 (MIT). Source and license retained under ignored artifacts; only the inspected standalone Rust package module was compiled. Public website WASM ran in an isolated browser. No dependency was installed or integrated into FMER; no upstream build scripts ran.
 
 [Investigation and evidence](docs/research/FM1_EMULATOR_COMPATIBILITY_2026-10-22.md).
+## 2026-11-03: source-built ROM recovery helper
+
+The unchanged RAM-loader subset of `jvitkauskas/m-bootloader` at
+`64b74d009e6d21fe85ca60754b7c01d438214804` is included under MIT, copyright
+2026 Julius Vitkauskas. All15 source/license files are pinned by upstream Git
+blob and local SHA256 in `third_party/m_bootloader/PROVENANCE.json`. No upstream
+build script executes. `tools/build_rom_source.py` uses the already pinned
+external pi32v2 compiler without vendor runtime archives and reproduces a
+5,908-byte RAM helper. Its license/source must accompany a bundled binary.
+
+This helper is separate from the installed FMER application: it temporarily
+uses ROM USB-storage callbacks and a recognized96MHz ROM clock. It neither
+replaces the bootloader nor establishes production audio/power performance.
+Exact source-helper readback has passed on Amethyst; migration/write and
+interrupted-update recovery remain separate gates. No arbitrary writer,
+stockV16 binary, unlicensed bank or private unit dump is a release dependency.
+See [the migration evidence](docs/research/V16_FULL_RELEASE_PLAN.md).
+
 # 24 October 2026: MSFA fine-tuning cache
 
 No new dependency. The selected MSFA port now precomputes its original100
@@ -322,3 +396,22 @@ the existing port patch and verified against their pinned upstream SHA-256
 before regenerating that patch. Only local hashes and the audit change record
 were updated. Original license, notices, commit and upstream hashes are retained.
 See [port notes](third_party/msfa/README.md) and [CPU report](docs/release/CPU_735.md).
+
+## 2026-11-04: application startup clock adapter
+
+`firmware/fm1/clock_boot.h` adapts only `hal_clock_a`'s register sequence from
+the already included MIT-licensed `jvitkauskas/m-bootloader` source at
+`64b74d009e6d21fe85ca60754b7c01d438214804`, copyright2026 Julius Vitkauskas.
+The unchanged upstream source/license remains under `third_party/m_bootloader`.
+`firmware/fm1/CLOCK_PROVENANCE.json` pins that source and the adapted header.
+No new binary dependency or vendor payload is introduced; the source-built
+ROM helper's bytes and provenance are unchanged.
+
+The adapter is original GPL-3.0-only integration around that attributed sequence:
+known-state admission, RAM-only execution, bounded oscillator-based settling,
+readback and bus preservation checks, and prearmed watchdog rescue. It runs
+before DSP/USB/RF startup and does not expose a user frequency control. Unknown
+clock configurations, including the emulator's unmodeled zero registers, receive
+no clock writes. Configured360MHz is not an electrical PLL-lock measurement.
+Target performance, power and recovery qualification remain separate from source
+and host-test verification.

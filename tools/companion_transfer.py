@@ -1,5 +1,6 @@
 """Reviewed library deployment. Validate the whole plan before opening MIDI."""
 import hashlib
+from copy import deepcopy
 import companion_bank as bank
 import library
 
@@ -31,6 +32,12 @@ def deploy(client, rows, directory, progress, journal, result):
     """Caller has durably captured a full unit snapshot before entering here."""
     checked = plan(rows)
     original = __import__('base64').b64decode(result['backup']['payload']['live'])
+    # Capture the exact native data before any slot write. In particular a
+    # complementary bank pairing must never be logged as its unmodified source
+    # profile. Journal.record is fsynced; failure here prevents all writes.
+    manifest=dict(format='FMER-DEPLOYMENT',version=1,sha256=checked['sha256'],rows=deepcopy(rows))
+    journal.record('library_transfer_manifest',manifest=manifest)
+    result['deployment_manifest']=manifest
     result['completed'] = []
     write_failed = False
     try:

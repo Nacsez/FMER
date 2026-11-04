@@ -1,0 +1,153 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Actual FMER bridge action functions over a deliberately asynchronous fake
+ * link layer. Hardware RF/clock/interoperability remain separate bench gates.
+ */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#define BLE_API static
+#define RING_PUBLISH() ((void)0)
+#define FMER_BLE_BARRIER() ((void)0)
+#include "ble_bridge_queue.h"
+#define BLE_SCAN_RING 16u
+enum { BLE_CS_IDLE, BLE_CS_CONNECTING, BLE_CS_SETUP, BLE_CS_READY };
+enum { OFF, ADV, SCAN, INIT, CONN };
+struct ble_scan_tab { uint32_t entries; };
+struct fmer_ble_storage { struct ble_scan_tab scan; struct fmer_ble_queue in,out; } storage;
+static struct fmer_ble_storage *fmer_ble_storage=&storage;
+static volatile uint8_t fmer_ble_linked,fmer_ble_ready,fmer_ble_had_ready,fmer_ble_abort;
+static uint8_t fmer_ble_initialized,fmer_ble_failed,fmer_ble_enabled;
+static volatile uint32_t fmer_ble_session;
+static volatile uint32_t fmer_ble_rx_lost,fmer_ble_tx_lost;
+struct ble_peer { uint8_t addr[6],addr_rand,bonded,sec,ltk[16],rand[8]; uint16_t ediv; };
+static struct {
+    int state,enabled,scan_want,central,terminating,subscribed,held;
+    uint32_t reports,drained,cleared,cancels,connects,operations;
+    uint8_t central_state;
+    struct ble_peer peer;
+} fake;
+static int failures,checks;
+#define CHECK(x) do { checks++;if(!(x)){printf("FAIL %d: %s\n",__LINE__,#x);failures++;} } while(0)
+static void ble_app_state(void);
+static void fm1_ble_irqs_hold(int hold) {
+    CHECK(fake.held!=(hold!=0));fake.held=hold!=0;
+}
+static void checked_operation(void){CHECK(fake.held);fake.operations++;}
+static void idle(void){fake.state=fake.enabled?(fake.scan_want?SCAN:ADV):OFF;}
+static void ble_ll_scan(int enabled) {
+    checked_operation();fake.scan_want=enabled!=0;
+    if(fake.state==OFF||fake.state==ADV||fake.state==SCAN)idle();
+}
+static void ble_enable(int enabled) {
+    checked_operation();fake.enabled=enabled!=0;
+    if(enabled){if(fake.state==OFF)idle();}
+    else if(fake.state==CONN)fake.terminating=1;
+    else fake.state=OFF; /* upstream intentionally does not clear scan_want */
+}
+static uint8_t ble_central_state(void){return fake.central_state;}
+static void ble_central_cancel(void) {
+    checked_operation();fake.cancels++;
+    if(fake.state==INIT){fake.central_state=BLE_CS_IDLE;idle();}
+    else if(fake.state==CONN&&fake.central)fake.terminating=1;
+}
+static int ble_central_connect(const struct ble_peer *peer) {
+    checked_operation();fake.connects++;
+    if(!fake.enabled||fake.state==CONN)return 0;
+    fake.peer=*peer;fake.state=INIT;fake.central_state=BLE_CS_CONNECTING;return 1;
+}
+static uint8_t ble_ll_scan_take(uint8_t *pdu,uint16_t *rssi) {
+    checked_operation();
+    if(!fake.reports)return 0;
+    fake.reports--;fake.drained++;pdu[0]=0;*rssi=0;return 1;
+}
+static void ble_scan_clear(struct ble_scan_tab *scan) {
+    checked_operation();scan->entries=0;fake.cleared++;
+}
+static int ble_connected(void){return fake.state==CONN;}
+static int ble_midi_ready(void){return fake.state==CONN&&fake.subscribed;}
+static void ble_zero(uint8_t *p,uint32_t n){memset(p,0,n);}
+static void ble_cpy(uint8_t *to,const uint8_t *from,uint32_t n){memcpy(to,from,n);}
+
+@FMER_ACTUAL_HELPERS@
+
+static void reset(void) {
+    memset(&fake,0,sizeof fake);memset(&storage,0,sizeof storage);
+    fmer_ble_storage=&storage;fmer_ble_initialized=1;fmer_ble_failed=0;
+    fmer_ble_enabled=fmer_ble_linked=fmer_ble_ready=fmer_ble_had_ready=fmer_ble_abort=0;
+    fmer_ble_session=0;
+    fmer_ble_rx_lost=fmer_ble_tx_lost=0;
+}
+static void connected(int central) {
+    fake.state=CONN;fake.central=central;fake.subscribed=1;
+    fake.central_state=central?BLE_CS_READY:BLE_CS_IDLE;ble_app_state();
+}
+static void closed(void) {
+    fake.terminating=0;fake.central_state=BLE_CS_IDLE;fake.subscribed=0;
+    idle();ble_app_state();
+}
+int main(void) {
+    uint32_t generation,calls;uint8_t addr[6]={9,8,7,6,5,0xc4};
+    reset();fmer_ble_initialized=0;
+    CHECK(!fmer_ble_find()&&!fmer_ble_discoverable()&&!fmer_ble_disconnect());
+    CHECK(fake.operations==0);
+    reset();fmer_ble_failed=1;
+    CHECK(!fmer_ble_find()&&!fmer_ble_discoverable()&&!fmer_ble_disconnect());
+    CHECK(fake.operations==0);
+    reset();fmer_ble_storage=0;
+    CHECK(!fmer_ble_find()&&!fmer_ble_discoverable()&&!fmer_ble_set_scan(1));
+    CHECK(fake.operations==0);
+
+    reset();CHECK(!fmer_ble_set_scan(1));CHECK(!fake.enabled&&!fake.scan_want);
+    CHECK(fmer_ble_find());CHECK(fake.state==SCAN&&fake.scan_want&&fmer_ble_enabled);
+    CHECK(fmer_ble_disconnect());CHECK(fake.state==OFF&&!fake.scan_want&&!fmer_ble_enabled);
+    CHECK(fmer_ble_set_enabled(1));CHECK(fake.state==ADV&&!fake.scan_want);
+    CHECK(fmer_ble_set_scan(1));CHECK(fake.state==SCAN);
+    CHECK(fmer_ble_discoverable());CHECK(fake.state==ADV&&!fake.scan_want);
+
+    reset();CHECK(fmer_ble_find());fake.reports=BLE_SCAN_RING;storage.scan.entries=3;
+    CHECK(fmer_ble_find());CHECK(fake.drained==BLE_SCAN_RING&&!fake.reports&&!storage.scan.entries);
+    fake.reports=3;storage.scan.entries=2;CHECK(fmer_ble_set_scan(1));
+    CHECK(fake.drained==BLE_SCAN_RING+3&&!fake.reports&&!storage.scan.entries);
+
+    reset();CHECK(fmer_ble_discoverable());CHECK(fmer_ble_connect_peer(addr,1));
+    CHECK(fake.state==INIT&&fake.central_state==BLE_CS_CONNECTING);
+    CHECK(!memcmp(fake.peer.addr,addr,6)&&fake.peer.addr_rand==1&&!fake.peer.bonded);
+    CHECK(!fmer_ble_connect_peer(addr,1));CHECK(fake.connects==1);
+    CHECK(fmer_ble_disconnect());CHECK(fake.state==OFF&&fake.central_state==BLE_CS_IDLE);
+    CHECK(fmer_ble_discoverable());CHECK(fake.state==ADV);
+    CHECK(fmer_ble_connect_peer(addr,1));CHECK(fmer_ble_find());
+    CHECK(fake.state==SCAN&&fake.central_state==BLE_CS_IDLE);
+
+    reset();calls=fake.connects;
+    CHECK(!fmer_ble_connect_peer(addr,1));CHECK(!fmer_ble_connect_peer(0,1));
+    CHECK(!fmer_ble_connect_peer(addr,2));CHECK(fake.connects==calls);
+    CHECK(fmer_ble_find());CHECK(fmer_ble_connect_peer(addr,0));
+    CHECK(!fake.scan_want&&fake.peer.addr_rand==0);
+
+    reset();CHECK(fmer_ble_discoverable());connected(0);
+    CHECK(fmer_ble_linked&&fmer_ble_ready);calls=fake.operations;
+    CHECK(!fmer_ble_find()&&!fmer_ble_discoverable()&&!fmer_ble_set_scan(1));
+    CHECK(fake.operations==calls&&fake.state==CONN&&!fake.terminating);
+    generation=fmer_ble_session;
+    ble_app_midi_in(0x403c9009u,12,12);CHECK(storage.in.write==1);
+    CHECK(fmer_ble_send(0x403c9009u,12));CHECK(storage.out.write==1);
+    CHECK(fmer_ble_disconnect());
+    CHECK(!fmer_ble_enabled&&!fmer_ble_ready&&fmer_ble_session==generation+1);
+    CHECK(fake.state==CONN&&fake.terminating); /* termination is asynchronous */
+    ble_app_state();CHECK(!fmer_ble_ready); /* late subscription cannot reopen */
+    ble_app_midi_in(0x403e9009u,14,14);CHECK(storage.in.write==1);
+    CHECK(!fmer_ble_send(0x403e9009u,14));CHECK(storage.out.write==1);
+    CHECK(!fmer_ble_set_enabled(1));CHECK(!fmer_ble_find());
+    CHECK(!fmer_ble_discoverable());CHECK(!fake.enabled);
+    generation=fmer_ble_session;CHECK(fmer_ble_disconnect());CHECK(fmer_ble_session==generation);
+    closed();CHECK(!fmer_ble_linked&&!fmer_ble_ready&&fake.state==OFF);
+    CHECK(fmer_ble_find());CHECK(fake.state==SCAN);
+
+    reset();CHECK(fmer_ble_find());CHECK(fmer_ble_connect_peer(addr,1));connected(1);
+    CHECK(fmer_ble_ready);CHECK(fmer_ble_disconnect());CHECK(fake.terminating);
+    closed();CHECK(fake.state==OFF&&fake.central_state==BLE_CS_IDLE&&!fake.scan_want);
+    CHECK(fmer_ble_discoverable());CHECK(fake.state==ADV);
+    CHECK(!fake.held);
+    printf("FMER actual bridge pairing actions: %s (%d checks)\n",failures?"FAIL":"PASS",checks);
+    return failures?1:0;
+}

@@ -27,5 +27,6 @@ class BetaTests(unittest.TestCase):
    report=support.summary(d)
    self.assertEqual('FM-1_'+report['firmware'],release_firmware.TARGET)
    page=(Path(__file__).resolve().parents[1]/'host/companion_app.html').read_text(encoding='utf8')
-   self.assertIn('FMER Companion '+report['companion']+' ',page)
+   self.assertIn('FMER Companion '+report['companion']+' / r'+str(report['companion_revision']),page)
+   self.assertEqual(report['format'],'FMER-FEEDBACK')
 if __name__=='__main__':unittest.main()

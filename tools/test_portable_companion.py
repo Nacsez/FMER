@@ -4,6 +4,13 @@ This is not a clean VM or a physical Amethyst installation qualification.
 from pathlib import Path
 import argparse,hashlib,json,os,socket,subprocess,time,urllib.request,zipfile
 R=Path(__file__).resolve().parents[1]
+def expected_release_profile(manifest):
+    if manifest['product']=='FMER Companion 736':
+        revision=manifest.get('companion_revision')
+        if type(revision) is not int or revision not in (1,2):
+            raise ValueError('736 rehearsal needs a reviewed Companion revision')
+        return {1:'fm1-compatible-to-736-r1',2:'fm1-compatible-to-736-r2'}[revision]
+    return 'fm1-compatible-to-735-r9' if manifest['product']=='FMER Companion 735' else 'fm1-compatible-to-734-r3'
 def test(archive,out):
     out=out.resolve();archive=archive.resolve()
     out.mkdir(parents=True,exist_ok=False)
@@ -29,6 +36,8 @@ def test(archive,out):
         child.terminate();raise RuntimeError('Launcher timed out')
     try:
         manifest=json.loads((app/'manifest.json').read_text())
+        modern=manifest['product'] in ('FMER Companion 735','FMER Companion 736')
+        current=manifest['product']=='FMER Companion 736'
         for name,digest in manifest['files'].items():
             if hashlib.sha256((app/name).read_bytes()).hexdigest()!=digest:raise ValueError('Manifest mismatch: '+name)
         passed('All extracted manifest files match SHA-256')
@@ -56,8 +65,8 @@ def test(archive,out):
         caps=api('/api/capabilities');release=next(x for x in caps['bundled_firmware'] if x['available'])
         report=api('/api/firmware',dict(action='inspect',release=release['id']))
         assert report['installable'] and not report['hardware_qualified']
-        if manifest['product']=='FMER Companion 735' or manifest.get('companion_revision',0)>=6:
-            assert release['id']==('fm1-compatible-to-735-r9' if manifest['product']=='FMER Companion 735' else 'fm1-compatible-to-734-r3')
+        if modern or manifest.get('companion_revision',0)>=6:
+            assert release['id']==expected_release_profile(manifest)
             formats=set()
             for item in caps['bundled_firmware']:
                 assert item['available']
@@ -67,16 +76,21 @@ def test(archive,out):
                 formats.add(inspected['package_format'])
             assert formats=={'application-only-v1','self-describing-v1'}
         passed('Bundled first-install inspection succeeds without private dumps, SDK or old development packages')
-        if manifest['product']=='FMER Companion 735' or manifest.get('companion_revision',0)>=7:
+        if modern or manifest.get('companion_revision',0)>=7:
             loadouts=api('/api/loadouts')
-            assert len(loadouts['included'])==5 and len(loadouts['sounds'])==192 and loadouts['slots']==[]
+            assert len(loadouts['included'])==(6 if current else 5) and len(loadouts['sounds'])==(224 if current else 192) and loadouts['slots']==[]
             a=api('/api/loadouts',dict(action='export',id='A'));b=api('/api/loadouts',dict(action='export',id='B'))
             plan=api('/api/loadout-banks-plan',dict(default=a,user=b))
             assert plan['count']==128 and [r['slot'] for r in plan['rows']]==list(range(64,128))+list(range(64))
             copied=api('/api/loadouts',dict(action='copy',revision=loadouts['revision'],id='A',title='Portable set'))
             assert copied['slots'][0]['title']=='Portable set'
-            passed('Included 192 sounds, five profiles, independent bank plans and personal profile saves work offline')
-        if manifest['product']=='FMER Companion 735':
+            if current:
+                pair=api('/api/loadouts',dict(action='pair',default=a,user=b,avoid_duplicates=True))
+                assert len(pair['replacements'])==14 and not pair['shared_after']
+                assert (app/'Libraries/FMER Expressions 3.json').is_file()
+                assert len(list((app/'Libraries/Loadout Profiles').glob('*.json')))==6
+            passed('Included catalog, profiles, independent bank plans and personal profile saves work offline')
+        if modern:
             units=api('/api/units');assert units['slots']==[] and units['capacity']==16
             units=api('/api/units',dict(action='save',revision=units['revision'],profile=dict(id='new',name='Portable Malachite',notes='',collection='Malachite sounds',default=copied['slots'][0]['id'],user='B')))
             first=units['slots'][0]
@@ -94,6 +108,9 @@ def test(archive,out):
         with zipfile.ZipFile(app/'Corresponding Source.zip') as source:
             for name in ('LICENSE','LICENSING.md','NOTICE','tools/companion_dx7.py','tools/fm1_flash_transport.py'):
                 assert source.read(name)==(app/name).read_bytes()
+            if current:
+                for name in ('third_party/ble_own/NOTICE','third_party/ble_own/PROVENANCE.json','third_party/ble_own/LICENSES/Apache-2.0.txt','third_party/ble_own/bt/ble/ble_stack.c','firmware/fm1/ble_bridge_queue.h','tools/sound_collection_revision3.py'):
+                    assert source.read(name)
         passed('Offline Help serves exact GPL license and attribution; matching source includes DX7 and installer code')
         lib=json.loads((app/'Libraries/FMER Default Library.json').read_text())
         imported=api('/api/catalog',dict(action='import',revision=api('/api/catalog')['revision'],backup=lib))
@@ -106,8 +123,8 @@ def test(archive,out):
         (data/'launch.json').unlink()
         child,url=launch();child.wait(timeout=20)
         assert len(api('/api/catalog')['slots'])==64
-        if manifest['product']=='FMER Companion 735' or manifest.get('companion_revision',0)>=7:assert api('/api/loadouts')['slots'][0]['title']=='Portable set'
-        if manifest['product']=='FMER Companion 735':assert api('/api/units')['slots']==units['slots']
+        if modern or manifest.get('companion_revision',0)>=7:assert api('/api/loadouts')['slots'][0]['title']=='Portable set'
+        if modern:assert api('/api/units')['slots']==units['slots']
         passed('Quit and relaunch preserve the per-user Library independently of the program folder')
         # An idle old build must be replaced gracefully, without Task Manager.
         old_pid=api('/api/health')['pid']

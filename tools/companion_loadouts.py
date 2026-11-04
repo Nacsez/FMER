@@ -1,5 +1,7 @@
 """Ordered, self-contained instrument profiles. Local persistence; no MIDI on import."""
 from copy import deepcopy
+from collections import Counter
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -58,6 +60,82 @@ def bank_assignment(request):
     if not rows:raise ValueError('Choose a profile for at least one bank')
     return dict(title='; '.join(titles),rows=rows,plan=transfer.plan(rows))
 
+@lru_cache(maxsize=512)
+def _sound_details(encoded):
+    """Bounded immutable decoding cache for repeated local pairing previews."""
+    state=bank.native.canonical_sound(bank.decode_record(encoded))
+    state['source_generation']=0
+    state['preset_id']=bank.native.CUSTOM_PRESET
+    state['vced'][145:]=[32]*10
+    return hashlib.sha256(bank.native.encode(state)).hexdigest(),state['controls'][160]
+
+def sound_fingerprint(value):
+    """Compare sound parameters, not labels, favorites or transient generation."""
+    return _sound_details(value['entry']['native'])[0]
+
+def pair_banks(request, included_profiles, candidates):
+    """Make a reviewable proposal; never modify a saved or submitted snapshot.
+
+    Balanced yields to a specialist in either bank. Other included combinations
+    adjust Bank B. Exact custom snapshots, same-profile pairs and Classic stay
+    as chosen. Exhausted specialist capacity is reported rather than silently
+    substituting unrelated sounds.
+    """
+    library.fields(request,{'default','user','avoid_duplicates'},'bank pairing')
+    enabled=request.get('avoid_duplicates',False)
+    library.boolean(enabled,'avoid duplicates')
+    profiles={k:unpack(request[k]) if request.get(k) is not None else None for k in ('default','user')}
+    original=deepcopy(profiles)
+    def overlaps():
+        if not all(profiles.values()):return []
+        left={sound_fingerprint(s) for s in profiles['default']['slots']}
+        return [dict(slot=i,name=s['entry']['name']) for i,s in enumerate(profiles['user']['slots']) if sound_fingerprint(s) in left]
+    before=overlaps();replacements=[];reason=''
+    known={p['id']:p for p in included_profiles if p['id'] in ('A','B','C','D','E')}
+    eligible=all(p is not None and p['id'] in known and p==known[p['id']] for p in profiles.values())
+    if enabled and before:
+        if not eligible:reason='Custom and Classic profiles keep their exact instruments and order. Edit a saved copy to remove overlaps.'
+        elif profiles['default']['id']==profiles['user']['id']:reason='The same profile was selected twice; both exact copies are retained.'
+        else:
+            target='default' if profiles['default']['id']=='A' else 'user'
+            other='user' if target=='default' else 'default'
+            profile=profiles[target];blocked={sound_fingerprint(s) for s in profiles[other]['slots']}
+            used=blocked|{sound_fingerprint(s) for s in profile['slots']}
+            allowed={
+                'A':set(bank.CATEGORIES),
+                'B':{'Percussion'},
+                'C':{'Bass','Leads','Arp','Brass','Winds','Organ'},
+                'D':{'Pads','Strings','Motion','Winds','Organ'},
+                'E':{'Keys','Plucks','Mallets','Bells','Leads','Arp','Motion','Winds','Organ'},
+            }[profile['id']]
+            pool=[(s,sound_fingerprint(s)) for s in candidates if s['entry']['category'] in allowed]
+            for slot,old in enumerate(profile['slots']):
+                if sound_fingerprint(old) not in blocked:continue
+                choices=[(s,key) for s,key in pool if key not in used]
+                if not choices:continue
+                # Keep the musical category when possible. If a specialist
+                # exhausts that family, Balanced fills its underrepresented
+                # categories rather than consuming the start of the bass list.
+                old_engine=_sound_details(old['entry']['native'])[1]
+                counts=Counter(s['entry']['category'] for s in profile['slots'])
+                choices.sort(key=lambda item:(item[0]['entry']['category']!=old['entry']['category'],counts[item[0]['entry']['category']] if profile['id']=='A' else 0,_sound_details(item[0]['entry']['native'])[1]!=old_engine))
+                replacement,key=choices[0];profile['slots'][slot]=deepcopy(replacement);used.add(key)
+                replacements.append(dict(bank=target,slot=slot,from_name=old['entry']['name'],to_name=replacement['entry']['name']))
+            if replacements:
+                identity=hashlib.sha256(library.canonical(profile['slots'])).hexdigest()[:16]
+                profile['id']='paired-'+identity
+                profile['title']=(profile['title']+' - paired')[:80]
+                profile['description']=('Complementary snapshot of '+original[target]['title']+' paired with '+original[other]['title']+'. Replaced '+str(len(replacements))+' overlapping slots; original profiles are unchanged.')[:1000]
+    after=overlaps()
+    if enabled and after and not reason:reason='Some shared sounds remain because there are no unused instruments in the selected musical families.'
+    result=dict(format='FMER-BANK-PAIR',version=1,avoid_duplicates=enabled,
+                source_profiles={k:seal(p) if p else None for k,p in original.items()},
+                banks={k:seal(p) if p else None for k,p in profiles.items()},
+                shared_before=before,shared_after=after,replacements=replacements,reason=reason,
+                exact_custom_profiles_preserved=True,hardware_access=False)
+    result['sha256']=hashlib.sha256(library.canonical(result)).hexdigest()
+    return result
+
 def included(defaults):
     value=json.loads((ROOT/'host/loadout_profiles.json').read_text(encoding='utf8'))
     if value.get('format')!='FMER-INCLUDED-LOADOUTS' or value.get('version')!=1:raise ValueError('Unsupported included loadouts')
@@ -96,8 +174,16 @@ class Profiles(library.PatchLibrary):
         return deepcopy(found[0])
 
     def dispatch(self,request):
-        library.fields(request,{'action','revision','id','profile','file','title','confirmation'},'loadout request')
+        library.fields(request,{'action','revision','id','profile','file','title','confirmation','default','user','avoid_duplicates','save_review'},'loadout request')
         action=request.get('action')
+        if action=='pair':
+            result=pair_banks({k:request[k] for k in ('default','user','avoid_duplicates') if k in request},self.included,self.sounds)
+            save_review=request.get('save_review',False)
+            library.boolean(save_review,'save pairing review')
+            if save_review:
+                self.root.mkdir(parents=True,exist_ok=True)
+                with self._lock():self._atomic(self.root/'last-bank-pair-review.json',library.canonical(result))
+            return result
         if action=='export':return seal(self.get(request.get('id')))
         library.choice(action,{'save','copy','import','delete','undo'},'loadout action')
         def change(state):

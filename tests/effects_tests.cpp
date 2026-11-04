@@ -76,7 +76,11 @@ void exact_bypass() {
             "default bypass preserves every finite in-range sample bit");
     require(effects.stats().processed_frames == output.size(), "processed frames counted");
     require(effects.stats().tail_peak == 0, "bypass has no stale effect tails");
-    require(fmer::Effects::storage_bytes() < 174080, "complete six-stage storage stays below 174080 bytes");
+    // The exact startup gain cache adds 4 models * 101 decays * 8 floats,
+    // plus at most one aligned readiness flag; existing buffers are unchanged.
+    constexpr std::size_t canonical_reverb_cache_bytes=4*101*8*sizeof(float)+sizeof(std::uint32_t);
+    require(fmer::Effects::storage_bytes() < 174080+canonical_reverb_cache_bytes,
+            "six-stage storage plus bounded canonical reverb cache fits its explicit budget");
 }
 
 void finite_guard_contract() {
@@ -94,6 +98,15 @@ void finite_guard_contract() {
                 const bool expected = std::isfinite(value);
                 require(fmer::finite_float(value) == expected,
                         "IEEE finite guard agrees for every sign/exponent and boundary payload");
+                const float absolute = fmer::absolute_float(value);
+                std::uint32_t absolute_bits; std::memcpy(&absolute_bits, &absolute, sizeof(absolute));
+                require(absolute_bits == (bits & 0x7fffffffu),
+                        "absolute value clears only sign, retaining every tested exponent/payload");
+                if (expected) {
+                    const float standard_absolute = std::abs(value);
+                    require(std::memcmp(&absolute, &standard_absolute, sizeof(float)) == 0,
+                            "inline absolute value exactly matches finite standard abs including zero");
+                }
                 // Match the actual final adapter clamp before int16 conversion.
                 const float old_pcm = expected ? std::clamp(value, -1.f, 1.f) : 0.f;
                 const float new_pcm = fmer::finite_float(value) ? std::clamp(value, -1.f, 1.f) : 0.f;
@@ -147,7 +160,7 @@ void target_phaser_reference_accuracy() {
         }
         actual[0]+=.25f;expected=actual;
         constexpr std::size_t edit=44100+31;float phase=0,coefficient=0,delta=0;
-        unsigned left=0;std::array<float,4> state{};
+        unsigned left=0;std::array<float,4> state{};float edit_offset=0;
         for(std::size_t i=0;i<expected.size();++i) {
             if(i==edit){p.phaser_rate_hz=rate==.5f?6.f:.5f;p.phaser_depth=depth==0.f?1.f:.25f;left=0;}
             const auto at=[&](float x) {
@@ -166,6 +179,8 @@ void target_phaser_reference_accuracy() {
             // The musical mix control spans 0..50% wet, as documented by
             // EffectParameters. The reference must use that same gain.
             expected[i]+=(.5f*mix)*(wet-expected[i]);
+            if(i==edit)edit_offset=(expected[i-1]-actual[i-1])-(expected[i]-actual[i]);
+            if(i>=edit && i<edit+256)expected[i]+=edit_offset*float(edit+256-i)/256.f;
             require(std::abs(expected[i])<.9f,"reference input stays below output knee");
         }
         p.phaser_rate_hz=rate;p.phaser_depth=depth;
@@ -454,6 +469,38 @@ void deterministic_chunks_and_reorder() {
     require(energy(x) > 0 && energy(y) > 0, "both orders produce valid audible output");
 }
 
+void modulation_rates_survive_edits_and_resets() {
+    fmer::Effects whole, split;
+    fmer::EffectParameters p;
+    p.chorus=.8f;p.phaser=.7f; // use the constructor's default rates first
+    require(whole.set_parameters(p) && split.set_parameters(p),"default modulation rates enabled");
+    std::array<float,257> a{},b{};
+    const float chorus_rates[]{.1f,.10000001f,.173f,.33333334f,.57f,.99999994f,1.f};
+    const float phaser_rates[]{.5f,.50000006f,.731f,1.3333334f,2.791f,5.9999995f,6.f};
+    for(unsigned block=0;block<96;++block) {
+        if(block%4==1) {
+            p.chorus_rate_hz=chorus_rates[(block/4)%7];
+            p.phaser_rate_hz=phaser_rates[(block/3)%7];
+            require(whole.set_parameters(p) && split.set_parameters(p),"new modulation rates accepted");
+        }
+        if(block%4==2) {
+            require(whole.set_parameters(p) && split.set_parameters(p),"same rates accepted without losing phase");
+            auto invalid=p;invalid.phaser_rate_hz=6.01f;
+            require(!whole.set_parameters(invalid),"out-of-range rate rejected atomically");
+            invalid=p;invalid.chorus_rate_hz=std::numeric_limits<float>::quiet_NaN();
+            require(!whole.set_parameters(invalid),"nonfinite rate rejected atomically");
+        }
+        if(block==39 || block==71){whole.reset();split.reset();}
+        for(unsigned i=0;i<a.size();++i)a[i]=.2f*std::sin(.071f*float(block*a.size()+i));
+        b=a;whole.process(a.data(),a.size());
+        for(std::size_t offset=0;offset<b.size();) {
+            const auto n=std::min<std::size_t>(1+(offset%37),b.size()-offset);
+            split.process(b.data()+offset,n);offset+=n;
+        }
+        require(a==b,"modulation edits/rejection/reset keep exact phase across callback boundaries");
+    }
+}
+
 void atomic_validation() {
     fmer::Effects a, b;
     const auto good = all_effects();
@@ -515,7 +562,7 @@ void disable_clears_tail() {
     effects.set_parameters(enabled);
     std::fill(x.begin(), x.end(), 0.0f);
     process(effects, x, 64);
-    require(energy(x) == 0, "reenabling an effect cannot resurrect stale notes");
+    require(energy(x,256) == 0, "reenabling cannot resurrect stale rings beyond the bounded output bridge");
 }
 
 void extremes_no_allocations_and_sanitize() {
@@ -661,6 +708,118 @@ void four_reverb_characters(){
     }
     for(unsigned a=0;a<4;++a)for(unsigned b=a+1;b<4;++b)require(std::abs(energy_by_model[a]-energy_by_model[b])>1e-6,"four characters have distinct impulse responses");
 }
+
+void reverb_live_catalog_and_float_api() {
+    // All first-use on-device selections, and adjacent arbitrary API values,
+    // must keep producing the same PCM regardless of reset/init or chunking.
+    // The before/after PCM probe separately compares the original pow path.
+    fmer::Effects whole,split;
+    std::array<float,8192> a{},b{};
+    fmer::EffectParameters p;p.reverb=1;
+    const auto before=allocations;
+    for(unsigned model=0;model<4;++model)for(unsigned percent=0;percent<=100;++percent) {
+        p.reverb_model=static_cast<fmer::ReverbModel>(model);
+        const float canonical=static_cast<float>(percent)*.01f;
+        const float choices[]{canonical,std::nextafter(canonical,0.f),std::nextafter(canonical,1.f)};
+        for(float decay:choices) {
+            whole.reset();
+            require(split.init(),"native reinit retains usable precomputed reverb coefficients");
+            p.reverb_decay=decay;
+            require(whole.set_parameters(p) && split.set_parameters(p),"every canonical and adjacent decay accepted");
+            auto bad=p;bad.reverb_decay=std::numeric_limits<float>::quiet_NaN();
+            require(!whole.set_parameters(bad),"NaN decay cannot corrupt a valid cached selection");
+            bad=p;bad.reverb_model=static_cast<fmer::ReverbModel>(4);
+            require(!whole.set_parameters(bad),"unknown model cannot index the cache");
+            require(!whole.init(48000),"unsupported reinit leaves prepared state unchanged");
+            require(whole.parameters().reverb_decay==decay,"rejected edits retain the exact API float");
+            std::fill(a.begin(),a.end(),0.f);a[0]=.25f;a[127]=-.125f;b=a;
+            whole.process(a.data(),a.size());
+            for(std::size_t i=0;i<b.size();i+=113)split.process(b.data()+i,std::min<std::size_t>(113,b.size()-i));
+            require(std::memcmp(a.data(),b.data(),sizeof(a))==0,"all model/decay selections survive resets and chunk changes exactly");
+            double wet_energy=0;
+            for(std::size_t i=128;i<a.size();++i) {
+                require(std::isfinite(a[i]),"canonical/fallback reverb remains finite");
+                wet_energy+=a[i]*a[i];
+            }
+            require(wet_energy>0,"every live catalog selection renders an audible reverb response");
+        }
+    }
+    require(allocations==before,"all live selections, resets and reinitializations allocate no memory");
+}
+
+void live_edit_continuity() {
+    // DC exposes a control discontinuity without confusing it with an
+    // oscillator's legitimate high-frequency slope. Separate instances use
+    // different callback sizes and all edits happen at the same sample index.
+    fmer::Effects whole, split;
+    auto p=all_effects();p.cutoff_hz=1500;p.delay_ms=20;p.reverb_decay=.1f;
+    require(whole.set_parameters(p)&&split.set_parameters(p),"edit fixture valid");
+    std::vector<float> warm(44100,.08f),other=warm;
+    process(whole,warm,128);process(split,other,17);
+    float previous=warm.back();
+    std::array<float,512> a{},b{};
+    const auto allocations_before=allocations;
+    for(unsigned edit=0;edit<20;++edit) {
+        switch(edit) {
+        case 0:p.filter_mode=fmer::FilterMode::high_pass;break;
+        case 1:p.filter_mode=fmer::FilterMode::band_pass;break;
+        case 2:p.filter_mode=fmer::FilterMode::low_pass;break;
+        case 3:p.drive=1;break;
+        case 4:p.drive=0;break;
+        case 5:p.chorus=1;break;
+        case 6:p.chorus_depth=1;break;
+        case 7:p.chorus=0;break;
+        case 8:p.phaser=1;break;
+        case 9:p.phaser_depth=1;break;
+        case 10:p.phaser_rate_hz=6;break;
+        case 11:p.phaser=0;break;
+        case 12:p.delay_model=fmer::DelayModel::warm;break;
+        case 13:p.reverb_model=fmer::ReverbModel::cloud;break;
+        case 14:p.reverb_model=fmer::ReverbModel::plate;break;
+        case 15:p.reverb=0;break;
+        case 16:p.delay=0;break;
+        case 17:std::reverse(p.order.begin(),p.order.end());break;
+        case 18:p.cutoff_hz=20000;p.resonance=0;break;
+        case 19:p={};break;
+        }
+        require(whole.set_parameters(p)&&split.set_parameters(p),"live edit accepted");
+        a.fill(.08f);b=a;whole.process(a.data(),a.size());
+        for(auto& sample:b)split.process(&sample,1);
+        require(a==b,"FX edit bridge is independent of callback sizes");
+        require(std::abs(a[0]-previous)<.000001f,"discrete effect edit preserves the boundary sample");
+        previous=a.back();
+    }
+    require(std::all_of(a.begin()+256,a.end(),[](float value){return value==.08f;}),
+            "settled bypass is bit-exact after finite bridge");
+    require(allocations==allocations_before,"live control bridges allocate nothing");
+    whole.reset();a.fill(0);whole.process(a.data(),a.size());
+    require(std::all_of(a.begin(),a.end(),[](float value){return value==0;}),"panic/reset cancels pending bridge");
+}
+
+void long_running_chain_decay() {
+    // Test the reported symptom class: all models/orders, high resonance and
+    // maximum delay/reverb regeneration must settle after the source stops.
+    // This does not claim to reproduce the owner's physical squeal.
+    fmer::Effects effects;auto p=all_effects();std::array<float,128> block{};
+    float worst_tail=0;
+    for(unsigned model=0;model<4;++model) {
+        effects.reset();p.reverb_model=static_cast<fmer::ReverbModel>(model);
+        p.reverb=p.delay=p.chorus=p.phaser=p.drive=1;p.reverb_decay=1;p.feedback=.85f;
+        p.cutoff_hz=1300;p.resonance=1;p.delay_ms=20;
+        std::rotate(p.order.begin(),p.order.begin()+1,p.order.end());
+        require(effects.set_parameters(p),"stress configuration accepted");
+        for(unsigned n=0;n<44100*35/128;++n) {
+            for(unsigned i=0;i<128;++i)block[i]=n<44100*3/128?
+                .2f*std::sin(.07f*float(n*128+i)):0.f;
+            effects.process(block.data(),block.size());
+            for(float sample:block)require(std::isfinite(sample)&&std::abs(sample)<=.98f,"long FX stress stays bounded");
+            if(n>44100*34/128)for(float sample:block)worst_tail=std::max(worst_tail,std::abs(sample));
+        }
+        require(effects.stats().sanitized_samples==0,"valid stationary chains require no nonfinite recovery");
+    }
+    require(worst_tail<.0001f,"all maximal feedback tails fall below -80dBFS without a reboot");
+    std::cout<<"long FX tails: worst last-second peak="<<worst_tail<<'\n';
+}
 } // namespace
 
 int main() {
@@ -675,10 +834,12 @@ int main() {
          require(seen,"delay activity sees an actual echo with silent input");
          e.set_parameters({});for(auto v:e.activity())require(v==0,"bypass clears all indicators");}
         four_reverb_characters();exact_bypass(); finite_guard_contract(); final_guard(); delay_impulse_and_feedback(); independent_stages();
+        reverb_live_catalog_and_float_api();
+        live_edit_continuity();long_running_chain_decay();
 #if defined(FMER_DEVICE)
         target_phaser_reference_accuracy();
 #endif
-        reverb_tail_and_decay(); deterministic_chunks_and_reorder(); atomic_validation();
+        reverb_tail_and_decay(); deterministic_chunks_and_reorder(); modulation_rates_survive_edits_and_resets(); atomic_validation();
         full_validation_matrix(); disable_clears_tail(); extremes_no_allocations_and_sanitize();
         reordered_extremes();
         lazy_clear_matches_fresh_state();

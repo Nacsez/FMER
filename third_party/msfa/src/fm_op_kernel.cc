@@ -151,7 +151,16 @@ const int32_t __attribute__ ((aligned(16))) zeros[N] = {0};
 
 #endif
 
-void FmOpKernel::compute(int32_t *output, const int32_t *input,
+// FMER: these two scalar loops are sample-rate hot. Place their unchanged
+// integer arithmetic in the existing, bounded RAM-text region on the target.
+// XIP entry wrappers use an indirect call because pi32v2's direct call range
+// does not span XIP to RAM. They are not flash-busy-safe entry points.
+#if defined(FMER_DEVICE) && !defined(_MSC_VER)
+#define FMER_FM_KERNEL_RAM __attribute__((section(".ram_text.fm_kernel"), noinline))
+#else
+#define FMER_FM_KERNEL_RAM
+#endif
+static FMER_FM_KERNEL_RAM void fmer_kernel_compute(int32_t *output, const int32_t *input,
                          int32_t phase0, int32_t freq,
                          int32_t gain1, int32_t gain2, bool add) {
   int32_t dgain = (gain2 - gain1 + (N >> 1)) >> LG_N;
@@ -186,8 +195,19 @@ void FmOpKernel::compute(int32_t *output, const int32_t *input,
   }
 }
 
+void FmOpKernel::compute(int32_t *output, const int32_t *input,
+                        int32_t phase0, int32_t freq,
+                        int32_t gain1, int32_t gain2, bool add) {
+#if defined(FMER_DEVICE) && !defined(_MSC_VER)
+  auto volatile kernel = &fmer_kernel_compute;
+  kernel(output, input, phase0, freq, gain1, gain2, add);
+#else
+  fmer_kernel_compute(output, input, phase0, freq, gain1, gain2, add);
+#endif
+}
+
 #if 1
-void FmOpKernel::compute_pure(int32_t *output, int32_t phase0, int32_t freq,
+static FMER_FM_KERNEL_RAM void fmer_kernel_compute_pure(int32_t *output, int32_t phase0, int32_t freq,
                               int32_t gain1, int32_t gain2, bool add) {
   int32_t dgain = (gain2 - gain1 + (N >> 1)) >> LG_N;
   int32_t gain = gain1;
@@ -218,6 +238,16 @@ void FmOpKernel::compute_pure(int32_t *output, int32_t phase0, int32_t freq,
       }
     }
   }
+}
+
+void FmOpKernel::compute_pure(int32_t *output, int32_t phase0, int32_t freq,
+                             int32_t gain1, int32_t gain2, bool add) {
+#if defined(FMER_DEVICE) && !defined(_MSC_VER)
+  auto volatile kernel = &fmer_kernel_compute_pure;
+  kernel(output, phase0, freq, gain1, gain2, add);
+#else
+  fmer_kernel_compute_pure(output, phase0, freq, gain1, gain2, add);
+#endif
 }
 #endif
 

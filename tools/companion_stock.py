@@ -78,6 +78,7 @@ def perform(api,raw,journal):
         journal.record('stock_restore_qualified',package=package.report)
         session=t.find_session(api,'compatible-FM-1',journal,wait=3)
         origin=session.verified_identity
+        t.require_source_layout_before_staging(origin,journal)
         if origin==release.LOADER:raise t.UpdateError('An updater is already running. Complete that operation before restoring stock firmware.')
         if origin=='FM-1_015':
             journal.record('stock_already_running',identity=origin);return dict(firmware=origin,already_stock=True)

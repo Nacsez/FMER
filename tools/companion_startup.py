@@ -30,5 +30,5 @@ class StartupLog:
                     try: events.append(json.loads(line))
                     except (ValueError, UnicodeError): pass
         return dict(format='FMER-STARTUP-DIAGNOSTICS', version=1,
-                    companion='735/r11', source=source, events=events,
+                    companion='736/r1', source=source, events=events,
                     privacy='Local browser diagnostics only; no sounds, projects, ROMs or automatic upload. Review error text before sharing.')

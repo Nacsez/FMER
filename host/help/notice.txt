@@ -68,6 +68,25 @@ third_party/fm1_resources and in the portable notices directory.
 See evidence/community-20261018.json and its linked research report. This finding
 does not grant rights over a private unit dump or an unrelated sound bank.
 
+Source-built RAM recovery helper (736 development)
+https://github.com/jvitkauskas/m-bootloader
+Reviewed commit: 64b74d009e6d21fe85ca60754b7c01d438214804.
+MIT License. Copyright (c) 2026 Julius Vitkauskas.
+FMER includes an unchanged source subset for the RAM flash loader, not a
+bootloader replacement. Full license and per-file Git/SHA256 provenance are
+retained in third_party/m_bootloader. FMER's host admission, backup and migration
+code is original GPL-3.0-only. No private dump or proprietary bootstrap is
+included. Source-reader qualification does not imply unrestricted write support.
+
+Application startup clock adapter (736 development)
+firmware/fm1/clock_boot.h adapts hal_clock_a from the same MIT-licensed
+m-bootloader commit above, copyright (c) 2026 Julius Vitkauskas. The original
+source and full MIT license remain in third_party/m_bootloader. FMER adds
+strict input-state admission, bounded oscillator timing, register verification,
+RAM execution and retained watchdog-rescue diagnostics under GPL-3.0-only.
+firmware/fm1/CLOCK_PROVENANCE.json records the exact source and adaptation pins.
+This adapter is separate from the unchanged source-built ROM recovery helper.
+
 This NOTICE records provenance and attribution. It adds no restrictions to
 the licenses and makes no claim of upstream sponsorship or endorsement.
 OEM Patches — Original V15 (separate Companion sound pack)

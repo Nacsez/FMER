@@ -1,0 +1,27 @@
+/* SPDX-License-Identifier: GPL-3.0-only; actual board helpers inserted by test_ble_own.py. */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <assert.h>
+static uint32_t rf_dc_ready,rf_dc_failed,rf_dc_stage,fm1_p33_timeouts;
+static struct {uint32_t dc_probe[4];} fm1_ble_bc;
+static uint8_t registers[16];static unsigned addresses[8],values[8],writes,reads,delays,fail_read,fail_write,final_flip;
+static uint8_t fm1_p33_read(uint32_t a){assert(a==0||a==7||a==8);if(++reads==fail_read)fm1_p33_timeouts++;if(final_flip&&reads==9)registers[0]^=128;return registers[a];}
+static void fm1_p33_write(uint32_t a,uint8_t v){assert(a==0||a==7||a==8);assert(writes<5);addresses[writes]=a;values[writes++]=v;registers[a]=writes==fail_write?(v^128):v;}
+static void fm1_delay_us(uint32_t us){assert(us==1000);delays++;}
+static void reset(uint8_t a,uint8_t b,uint8_t c){memset(registers,0,sizeof registers);registers[0]=a;registers[7]=b;registers[8]=c;writes=reads=delays=fail_read=fail_write=final_flip=fm1_p33_timeouts=0;rf_dc_ready=0;}
+@FMER_ACTUAL_HELPERS@
+int main(void){unsigned i;
+reset(0x77,0,0);rf_dc_prepare();assert(rf_dc_ready&&!rf_dc_failed&&writes==5&&delays==3);
+assert(registers[0]==0x7b&&registers[7]==0xa5&&registers[8]==0x96);
+assert(addresses[0]==0&&values[0]==0x77&&addresses[1]==0&&values[1]==0x7f);
+assert(addresses[2]==7&&values[2]==0xa5&&addresses[3]==8&&values[3]==0x96);
+assert(addresses[4]==0&&values[4]==0x7b&&fm1_ble_bc.dc_probe[2]==0xdc050206);
+reset(0xfb,0xa5,0x96);rf_dc_prepare();assert(rf_dc_ready&&registers[0]==0xfb); /* preserve bit7 */
+reset(0,0,0);rf_dc_prepare();assert(rf_dc_ready&&registers[0]==8&&values[0]==4&&values[1]==12);
+for(i=1;i<=5;i++){reset(0x77,0,0);fail_write=i;rf_dc_prepare();assert(!rf_dc_ready&&rf_dc_failed&&writes==i&&rf_dc_stage==i);if(i==3||i==4)assert(registers[0]&4);}
+reset(0x77,0,0);fail_read=1;rf_dc_prepare();assert(!rf_dc_ready&&rf_dc_failed&&!writes);
+reset(0x77,0,0);fail_read=4;rf_dc_prepare();assert(!rf_dc_ready&&rf_dc_failed&&writes==1&&(registers[0]&4));
+reset(0x77,0,0);fail_read=9;rf_dc_prepare();assert(!rf_dc_ready&&rf_dc_failed&&writes==5);
+reset(0x77,0,0);final_flip=1;rf_dc_prepare();assert(!rf_dc_ready&&rf_dc_failed&&writes==5);
+puts("DC-DC actual-C helper: 12 scenarios passed");return 0;}

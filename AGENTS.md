@@ -3,7 +3,7 @@
 Read README.md, CONTRIBUTING.md, LICENSING.md, docs/SOURCE_BUILD.md,
 docs/DESIGN.md and the relevant directory AGENTS.md before editing.
 
-The owner directs the project. Public testers report issues and optional reviewed
+The owner directs the project. Users report issues and optional reviewed
 diagnostic summaries; they should not create unsolicited pull requests. Code
 contributions need explicit maintainer approval. Do not publish, push, upload
 logs, or access/flash hardware unless the user authorizes that action.
@@ -39,4 +39,29 @@ The compiler is external; do not link or distribute unreviewed vendor archives.
 Do not promote vendor-reference builds or weaken installer preservation guards.
 Read docs/release/RUNTIME_REVIEW_734.md.
 
-Companion734 r5 accepts custom applications only with the exact reviewed935 updater and protected layout. Read docs/release/COMPANION_R3.md before changing admission. Preserve the distinction between transport compatibility and tested application behavior. Read docs/release/COMPANION_R4.md for OEM data provenance and preview-only community capture, and COMPANION_R5_QA.md for the editor-save correction. Source milestone735 uses firmware735-r9 and Companion735r11. Keep the published734 release immutable; publication of the735 draft is reserved to the owner. Read docs/release/RELEASE_NOTES_735.md and COMPANION_STARTUP_735.md before changing this baseline.
+Current source milestone is firmware736 / Companion736 revision2. Read
+RELEASE_NOTES_736.md and INSTALLATION_736.md under docs/release. Preserve old
+published artifacts. Prepare new assets from the exact reviewed source,
+firmware, Help, libraries and portable-package rehearsal; never imply that a
+source update publishes or qualifies a release.
+
+Custom FWSC acceptance requires the reviewed updater and protected memory
+layout. Format recognition is not proof that an alternative application works.
+Original V16 uses a different storage layout: the old935 staging record overlaps
+its sequence area. Reject that route before any upload; do not weaken this guard
+or claim universal recovery. Keep OEM V15 provenance and separate notices;
+V16 patch redistribution rights remain unresolved.
+
+Two-FMER Bluetooth MIDI has a dedicated menu and measured peer tests. Do not
+extend that evidence to Bluetooth audio, three-unit groups, every PC or other
+firmware. The release target passes the defined menu, mixed-load, USB capture
+and physical-cold saved-state checks. Read docs/release/QUALIFICATION_736_R2.md
+for exact limits, source pins and retained earlier failures. Do not generalize
+one workload, relax the unchanged CPU reserve gate or hide nonzero RX/gain
+observations. Radio power/endurance and clock-jitter limits remain open.
+
+V16 migration uses the qualified exact target/source profile and explicit new-FMER
+storage confirmation. Its qualification combines the physical V16 migration,
+ordinary firmware updates, exact final-writer simulation and final hardware checks;
+it is not a direct physical V16-to-final-image write or universal brick-repair claim.
+Preserve that distinction and all backup, restart and read-only verification guards.

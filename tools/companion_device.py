@@ -1,13 +1,14 @@
-"""Explicit734 companion operations; serialized device access, backups and logs."""
+"""Explicit736 companion operations; serialized device access, backups and logs."""
 import base64
 from datetime import datetime,timezone
 import json,os,subprocess,sys,time,uuid
 from pathlib import Path
 import companion_bank as bank
-import fm1_native_bridge_v28 as bridge
+import fm1_native_bridge_v29 as bridge
+import fm1_native_bridge_v28 as polyphony_bridge
 import fm1_native_bridge_v27 as legacy_bridge
 import fm1_native_bridge_v26 as previous_bridge
-BRIDGES={bridge.IDENTITY:bridge,previous_bridge.IDENTITY:previous_bridge,legacy_bridge.IDENTITY:legacy_bridge}
+BRIDGES={bridge.IDENTITY:bridge,polyphony_bridge.IDENTITY:polyphony_bridge,previous_bridge.IDENTITY:previous_bridge,legacy_bridge.IDENTITY:legacy_bridge}
 # The newer record only expands voice budget; old units retain their four-voice cap.
 def _legacy_client(module):
     class Compatible(module.NativeBridge):
@@ -45,7 +46,7 @@ class Device:
     def start_recording(self):
         if self.recorder is not None and self.recorder.poll() is None:return dict(recording=True,path=str(self.capture))
         stamp=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')+'-'+uuid.uuid4().hex[:8]
-        self.capture=self.root/'session-logs'/('companion734-'+stamp)
+        self.capture=self.root/'session-logs'/('companion736-'+stamp)
         self.stop_file=self.root/'device-access'/('stop-'+stamp)
         self.stop_file.parent.mkdir(parents=True,exist_ok=True)
         flags=dict(creationflags=subprocess.CREATE_NO_WINDOW) if os.name=='nt' else {}
@@ -64,6 +65,8 @@ class Device:
         raise RuntimeError('Recorder did not reach a verified capture session; inspect '+str(log))
 
     def dispatch(self,request,progress=lambda *args,**kwargs:None):
+        import companion_recovery
+        companion_recovery.assert_device_available(self.root)
         library.fields(request,{'action','slot','raw','confirmation','settings','persist','battery_telemetry','backup','destination','name','rows'},'device request')
         action=request.get('action')
         library.choice(action,{'community_capture','probe','catalog','pull','push','load','record','stop_recording','battery_history','midi_read','midi_set',

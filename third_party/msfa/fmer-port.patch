@@ -1,6 +1,9 @@
 --- a/src/dx7note.cc
 +++ b/src/dx7note.cc
-@@ -44,3 +44,18 @@
+@@ -41,6 +41,21 @@
+   81503396, 82323963, 83117622
+ };
+ 
 +// FMER: compute the original rounded expression once before audio starts.
 +// Using the same target math library preserves its exact Q24 tuning values;
 +// ordinary note attacks need no software double logarithm for each operator.
@@ -179,7 +182,22 @@
  }
 --- a/src/fm_op_kernel.cc
 +++ b/src/fm_op_kernel.cc
-@@ -156,7 +156,8 @@
+@@ -151,12 +151,22 @@
+ 
+ #endif
+ 
+-void FmOpKernel::compute(int32_t *output, const int32_t *input,
++// FMER: these two scalar loops are sample-rate hot. Place their unchanged
++// integer arithmetic in the existing, bounded RAM-text region on the target.
++// XIP entry wrappers use an indirect call because pi32v2's direct call range
++// does not span XIP to RAM. They are not flash-busy-safe entry points.
++#if defined(FMER_DEVICE) && !defined(_MSC_VER)
++#define FMER_FM_KERNEL_RAM __attribute__((section(".ram_text.fm_kernel"), noinline))
++#else
++#define FMER_FM_KERNEL_RAM
++#endif
++static FMER_FM_KERNEL_RAM void fmer_kernel_compute(int32_t *output, const int32_t *input,
+                          int32_t phase0, int32_t freq,
                           int32_t gain1, int32_t gain2, bool add) {
    int32_t dgain = (gain2 - gain1 + (N >> 1)) >> LG_N;
    int32_t gain = gain1;
@@ -189,7 +207,7 @@
    if (hasNeon()) {
  #ifdef HAVE_NEON_INTRINSICS
      neon_fm_kernel(input, add ? output : zeros, output, N,
-@@ -166,14 +167,18 @@
+@@ -166,14 +176,18 @@
      if (add) {
        for (int i = 0; i < N; i++) {
          gain += dgain;
@@ -211,7 +229,24 @@
          output[i] = ((int64_t)y * (int64_t)gain) >> 24;
          phase += freq;
        }
-@@ -186,7 +191,8 @@
+@@ -181,12 +195,24 @@
+   }
+ }
+ 
++void FmOpKernel::compute(int32_t *output, const int32_t *input,
++                        int32_t phase0, int32_t freq,
++                        int32_t gain1, int32_t gain2, bool add) {
++#if defined(FMER_DEVICE) && !defined(_MSC_VER)
++  auto volatile kernel = &fmer_kernel_compute;
++  kernel(output, input, phase0, freq, gain1, gain2, add);
++#else
++  fmer_kernel_compute(output, input, phase0, freq, gain1, gain2, add);
++#endif
++}
++
+ #if 1
+-void FmOpKernel::compute_pure(int32_t *output, int32_t phase0, int32_t freq,
++static FMER_FM_KERNEL_RAM void fmer_kernel_compute_pure(int32_t *output, int32_t phase0, int32_t freq,
                                int32_t gain1, int32_t gain2, bool add) {
    int32_t dgain = (gain2 - gain1 + (N >> 1)) >> LG_N;
    int32_t gain = gain1;
@@ -221,7 +256,7 @@
    if (hasNeon()) {
  #ifdef HAVE_NEON_INTRINSICS
      neon_fm_kernel(zeros, add ? output : zeros, output, N,
-@@ -196,14 +202,17 @@
+@@ -196,19 +222,32 @@
      if (add) {
        for (int i = 0; i < N; i++) {
          gain += dgain;
@@ -242,7 +277,22 @@
          output[i] = ((int64_t)y * (int64_t)gain) >> 24;
          phase += freq;
        }
-@@ -223,7 +232,8 @@
+     }
+   }
++}
++
++void FmOpKernel::compute_pure(int32_t *output, int32_t phase0, int32_t freq,
++                             int32_t gain1, int32_t gain2, bool add) {
++#if defined(FMER_DEVICE) && !defined(_MSC_VER)
++  auto volatile kernel = &fmer_kernel_compute_pure;
++  kernel(output, phase0, freq, gain1, gain2, add);
++#else
++  fmer_kernel_compute_pure(output, phase0, freq, gain1, gain2, add);
++#endif
+ }
+ #endif
+ 
+@@ -223,7 +262,8 @@
                                int32_t gain1, int32_t gain2, bool add) {
    int32_t dgain = (gain2 - gain1 + (N >> 1)) >> LG_N;
    int32_t gain = gain1;
@@ -252,7 +302,7 @@
  #ifdef HIGH_ACCURACY
    int32_t u = Sin::compute10(phase << 6);
    u = ((int64_t)u * gain) >> 30;
-@@ -257,7 +267,8 @@
+@@ -257,7 +297,8 @@
                                int32_t gain1, int32_t gain2, bool add) {
    int32_t dgain = (gain2 - gain1 + (N >> 1)) >> LG_N;
    int32_t gain = gain1;
@@ -262,7 +312,7 @@
  #ifdef HIGH_ACCURACY
    int32_t u = floor(gain * sin(phase * (M_PI / (1 << 23))) + 0.5);
    int32_t v = floor(gain * cos((phase - freq * 0.5) * (M_PI / (1 << 23))) + 0.5);
-@@ -285,7 +296,8 @@
+@@ -285,7 +326,8 @@
                                int32_t gain1, int32_t gain2, bool add) {
    int32_t dgain = (gain2 - gain1 + (N >> 1)) >> LG_N;
    int32_t gain = gain1;
@@ -272,7 +322,7 @@
  #ifdef DOUBLE_ACCURACY
    int32_t u = floor((1 << 30) * sin(phase * (M_PI / (1 << 23))) + 0.5);
    double a_d = sin(freq * (M_PI / (1 << 24)));
-@@ -325,7 +337,8 @@
+@@ -325,7 +367,8 @@
                                int32_t gain1, int32_t gain2, bool add) {
    int32_t dgain = (gain2 - gain1 + (N >> 1)) >> LG_N;
    int32_t gain = gain1;
@@ -282,7 +332,7 @@
  #ifdef HIGH_ACCURACY
    int32_t u = Sin::compute10(phase << 6);
    int32_t lastu = Sin::compute10((phase - freq) << 6);
-@@ -353,7 +366,8 @@
+@@ -353,7 +396,8 @@
                              int32_t *fb_buf, int fb_shift, bool add) {
    int32_t dgain = (gain2 - gain1 + (N >> 1)) >> LG_N;
    int32_t gain = gain1;
@@ -292,7 +342,7 @@
    int32_t y0 = fb_buf[0];
    int32_t y = fb_buf[1];
    if (add) {
-@@ -361,9 +375,11 @@
+@@ -361,9 +405,11 @@
        gain += dgain;
        int32_t scaled_fb = (y0 + y) >> (fb_shift + 1);
        y0 = y;
@@ -306,7 +356,7 @@
        phase += freq;
      }
    } else {
-@@ -371,7 +387,7 @@
+@@ -371,7 +417,7 @@
        gain += dgain;
        int32_t scaled_fb = (y0 + y) >> (fb_shift + 1);
        y0 = y;
@@ -354,7 +404,18 @@
      inc_ = ratetab[rates_[ix_]] * unit_;
 --- a/src/sin.h
 +++ b/src/sin.h
-@@ -50,7 +50,12 @@
+@@ -41,6 +41,10 @@
+ #endif
+ 
+ #ifdef SIN_INLINE
++#if defined(FMER_DEVICE) && !defined(_MSC_VER)
++// RAM sample kernels must not emit an out-of-range direct call back into XIP.
++__attribute__((always_inline))
++#endif
+ inline
+ int32_t Sin::lookup(int32_t phase) {
+   const int SHIFT = 24 - SIN_LG_N_SAMPLES;
+@@ -50,7 +54,12 @@
    int dy = sintab[phase_int];
    int y0 = sintab[phase_int + 1];
  

@@ -1,5 +1,13 @@
 """Musician-facing outcomes; raw exceptions remain in diagnostic records."""
 def explain(message, metadata=False):
+    if message.startswith('The firmware transfer finished, but its startup could not be confirmed over USB.'):
+        return dict(title='Firmware transferred; startup not yet verified',
+                    explanation='The firmware transfer completed, but Companion could not confirm the restarted instrument. No firmware transfer was repeated. Installation is not yet verified.',
+                    next_step='Keep the unit powered on. After this operation stops, reconnect its USB data cable and choose Check connection to inspect it without writing. Export the operation record if verification still fails. Do not start another firmware installation just to repeat this check.')
+    if 'Original V16' in message and ('different storage layout' in message or 'V16 migration' in message):
+        return dict(title='Original V16 needs a different installation route',
+                    explanation='Original V16 uses a different storage layout and cannot use the ordinary updater route. No updater or firmware was sent.',
+                    next_step='Open Firmware and use Original V16 → FMER for the separate full-ROM backup and migration review. Installation is available only for a qualified layout. V16 projects are archived, not converted; Bank Export remains available for standard DX7 instruments. Changing cables or repeating this ordinary installation does not resolve the layout mismatch.')
     # Discovery means locating the physical unit, not reading its sound bank.
     # Keep transition failures separate: absence alone cannot prove whether a
     # previous write completed, so never recommend a blind reset/reflash here.

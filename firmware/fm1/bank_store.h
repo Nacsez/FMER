@@ -170,6 +170,7 @@ static int fmer_bank_meta_valid(const uint8_t *p,uint32_t n)
 static void fmer_bank_release_index(fmer_store_t *s,uint32_t id)
 {
  if(s->slot[id].cell!=FMER_STORE_NO_CELL){memset(&s->slot[id],0,sizeof s->slot[id]);s->slot[id].cell=FMER_STORE_NO_CELL;--s->valid_slots;}
+ if(id==32u)s->auxiliary_slot=0;
 }
 static uint32_t fmer_bank_mount(fmer_bank_t *b,fmer_store_t *s)
 {
@@ -186,6 +187,7 @@ static uint32_t fmer_bank_mount(fmer_bank_t *b,fmer_store_t *s)
  }
  for(g=0;g<64;g++) {
   if(b->layout==3&&s->slot[g].generation<=b->layout_generation){fmer_bank_release_index(s,g);continue;}
+  if(g==32u && s->auxiliary_slot)continue; /* independently validated boot snapshot */
   result=fmer_store_load(s,g,s->scratch,sizeof s->scratch,&n);if(result==FMER_STORE_EMPTY)continue;if(result!=FMER_STORE_OK)return result;
   if(b->layout==2){
    if(!fmer_bank_legacy_group_valid(s->scratch,n,g))return FMER_STORE_VERIFY;

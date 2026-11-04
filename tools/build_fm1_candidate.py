@@ -19,7 +19,7 @@ except ImportError:
     import target_probe as probe
 
 ROOT = Path(__file__).resolve().parents[1]
-WIRE_IDENTITY = "FM-1_735"
+WIRE_IDENTITY = "FM-1_736"
 DSP_OPTIMIZED_SOURCES = frozenset(("core/synth.cpp", "core/effects.cpp", "core/performance.cpp", "core/multitrack.cpp", "firmware/fm1/dsp_adapter.cpp"))
 
 
@@ -95,6 +95,57 @@ def brand_usb(original: bytes, product: str = "FMER Test01") -> bytes:
     if text.count(guard)!=1:raise ValueError('USB MIDI realtime patch anchor differs')
     text=text.replace(guard,'''    if (cin == 3u && st == 0xF2u && !(pkt & 0x80800000u)) { midi_enqueue(pkt,1u); return; }
     if (cin == 0xFu && (st == 0xF8u || st == 0xFAu || st == 0xFBu || st == 0xFCu || st == 0xFEu || st == 0xFFu)) {''')
+    # FMER publishes a complete128-frame block after rendering, unlike the
+    # upstream audio engine's progressive32-frame taps. Keep the512-frame ring,
+    # but reserve enough queued PCM for a full late block plus packet jitter.
+    replacements={
+        '#define UA_PRIME 104u':'#define UA_PRIME 264u',
+        '#define UA_LO 80u':'#define UA_LO 240u',
+        '#define UA_HI 128u':'#define UA_HI 288u',
+        '    uint32_t last;               /* the last frame sent, repeated on an underrun */':
+        '    uint32_t last;               /* last queued stereo frame */\n'
+        '    uint32_t pause_remaining, pause_sample, pause_active, pauses, pause_packets;',
+        '    uac.last = 0;':
+        '    uac.last = 0;\n    uac.pause_remaining = uac.pause_sample = uac.pause_active = 0;',
+        '        uac.go = 1;\n        return;':
+        '        uac.go = 1;uac.pause_active=0;\n        return;',
+        '    uint32_t fill;\n    uac.feed = uac.alt && usb.config && uac.flowing;':
+        '    uint32_t fill;\n    if(uac.pause_remaining){uac.feed=0;return;}\n'
+        '    uac.feed = uac.alt && usb.config && uac.flowing;',
+        '    if (!uac.go) {\n        for (i = 0; i < n; i++)\n            d[i] = 0;\n        return n;\n    }':
+        '''    if (!uac.go) {
+        if(uac.pause_active)uac.pause_packets++;
+        for (i = 0; i < n; i++) {
+            if(uac.pause_remaining) {
+                const uint32_t left=--uac.pause_remaining;
+                const int32_t l=(int16_t)uac.pause_sample;
+                const int32_t r=(int16_t)(uac.pause_sample>>16);
+                d[i]=(uint16_t)(int16_t)(l*(int32_t)left/64) |
+                    (uint32_t)(uint16_t)(int16_t)(r*(int32_t)left/64)<<16;
+            } else d[i]=0;
+        }
+        uac.last=d[n-1u];
+        return n;
+    }''',
+        '/* ---- the audio input: audio.c produces (render start, then each block), TIMER5 consumes ---- */':
+        '''/* FMER whole-block producer:240..288 frames of queued PCM at render
+ * start, versus upstream80..128; +160frames (~3.63ms), same512-frame capacity.
+ * Intentional DMA stops fade the last queued frame, then stream silence.
+ * They never repeat stale PCM indefinitely or hide actual render starvation. */
+static void uac_pause(void)
+{
+    uint32_t f=irq_save();
+    if(uac.go) {
+        uac.pause_sample=uac.last;uac.pause_remaining=64u;uac.pause_active=1;uac.pauses++;
+    }
+    uac.go=uac.feed=0;ua_w=ua_r;
+    RING_PUBLISH();irq_restore(f);
+}
+/* ---- the audio input: audio.c produces (render start, then each block), TIMER5 consumes ---- */''',
+    }
+    for old,new in replacements.items():
+        if text.count(old)!=1:raise ValueError('USB whole-block/pause patch anchor differs')
+        text=text.replace(old,new)
     return text.encode('utf8')
 
 
@@ -173,6 +224,27 @@ def validate_regions(sections: list[dict], entry: int) -> None:
             loaded.append((load, load + section["size"]))
 
 
+def validate_hot_placements(sections: list[dict], symbols: dict[str, tuple[int, int]]) -> dict:
+    """Check copied RF data and DSP code against the existing distinct regions."""
+    result = {}
+    for name, (address, size) in symbols.items():
+        if name == 'ble_rf_prog':
+            region, label = '.data', 'rf_script'
+            if size != 5795:
+                raise ValueError('Interpreted RF script has an unexpected size')
+        elif name.startswith('_ZN4fmer5Synth4Impl6renderE'):
+            region, label = '.ram_text', 'synth_render'
+        else:
+            continue
+        section = next((s for s in sections if s['name'] == region), None)
+        if (not section or not size or address < section['address'] or
+                address + size > section['address'] + section['size'] or
+                section.get('load_address') is None):
+            raise ValueError(f'{label} must fit wholly in startup-copied {region}')
+        result[label] = dict(symbol=name, address=address, size=size, section=region)
+    return result
+
+
 def inspect_elf(data: bytes) -> dict:
     identity = probe.elf_identity(data, 2)
     phoff, shoff = struct.unpack_from("<II", data, 28)
@@ -193,6 +265,7 @@ def inspect_elf(data: bytes) -> dict:
     programs = [struct.unpack_from("<8I", data, phoff + i * phsize) for i in range(phnum)]
     allocated = []
     symbols = {}
+    symbol_extents = {}
     for section in sections:
         name = name_at(names, section[0])
         if section[1] != 8 and section[4] + section[5] > len(data):
@@ -214,9 +287,10 @@ def inspect_elf(data: bytes) -> dict:
             table_section = sections[section[6]]
             table = data[table_section[4]:table_section[4] + table_section[5]]
             for offset in range(section[4], section[4] + section[5], 16):
-                symbol_name, value, _, _, _, _ = struct.unpack_from("<IIIBBH", data, offset)
+                symbol_name, value, size, _, _, _ = struct.unpack_from("<IIIBBH", data, offset)
                 if symbol_name:
                     symbols[name_at(table, symbol_name)] = value
+                    symbol_extents[name_at(table, symbol_name)] = (value, size)
     validate_regions(allocated, identity["entry"])
     needed = ["_start", "_rt_load", "_rt_start", "_rt_end", "_data_load", "_data_start",
               "_data_end", "_bss_start", "_bss_end", "_pool_start", "_pool_end",
@@ -232,10 +306,11 @@ def inspect_elf(data: bytes) -> dict:
             symbols['_workspace_start'] < symbols['_pool_end'] or symbols['_workspace_end'] > symbols['_guard0'] or
             symbols['_workspace_start']%16 or symbols['_workspace_end']%16):
         raise ValueError('Workspace must be aligned NOLOAD RAM between arena and stack guard')
-    return {**identity, "sections": allocated, "startup_symbols": {name: symbols[name] for name in needed}}
+    return {**identity, "sections": allocated, "startup_symbols": {name: symbols[name] for name in needed},
+            "hot_placements": validate_hot_placements(allocated, symbol_extents)}
 
 
-def build_candidate(toolchain: Path, libcxx: Path, upstream: Path, output: Path, usb_product: str = "FMER Test01", runtime: str = "source") -> dict:
+def build_candidate(toolchain: Path, libcxx: Path, upstream: Path, output: Path, usb_product: str = "FMER Test01", runtime: str = "source", experimental_ble: bool = False) -> dict:
     output.mkdir(parents=True, exist_ok=False)
     report = {"schema": 1, "kind": "fm1_board_build_candidate", "success": False,
               "release": False, "packaged": False, "flashable": False,
@@ -243,7 +318,8 @@ def build_candidate(toolchain: Path, libcxx: Path, upstream: Path, output: Path,
               "created_utc": datetime.now(timezone.utc).isoformat(), "commands": [],
               "sources": [], "objects": [], "upstream_commit": FELUCCA_COMMIT,
               "build_script_sha256": probe.sha256(Path(__file__)),
-              "wire_identity": WIRE_IDENTITY, "usb_manufacturer": "FMER", "usb_product": usb_product}
+              "wire_identity": WIRE_IDENTITY, "usb_manufacturer": "FMER", "usb_product": usb_product,
+              "experimental_ble": experimental_ble}
     try:
         lock = json.loads(probe.LOCK.read_text(encoding="utf-8"))
         report["toolchain_lock_sha256"] = probe.sha256(probe.LOCK)
@@ -256,6 +332,12 @@ def build_candidate(toolchain: Path, libcxx: Path, upstream: Path, output: Path,
         report["msfa_lock_sha256"] = probe.sha256(ROOT / "evidence/msfa-source.json")
         probe.verify_files(ROOT / "third_party/msfa", [{"path": f["path"], "sha256": f["local_sha256"]} for f in msfa_lock["files"]])
         report["verified_upstream"] = verify_upstream(upstream)
+        if experimental_ble:
+            radio_root = ROOT / 'third_party/ble_own'
+            radio_manifest = json.loads((radio_root / 'PROVENANCE.json').read_text(encoding='utf8'))
+            probe.verify_files(radio_root, radio_manifest['files'])
+            report['radio_source'] = {'manifest_sha256': probe.sha256(radio_root / 'PROVENANCE.json'),
+                                     'files': radio_manifest['files'], 'kind': 'source-only experimental single-link BLE'}
         staged = output / "vendor"
         (staged / "src").mkdir(parents=True)
         (staged / "hal").mkdir()
@@ -266,6 +348,31 @@ def build_candidate(toolchain: Path, libcxx: Path, upstream: Path, output: Path,
         input_changed=patch_input(input_original);input_path.write_bytes(input_changed)
         (output/'input-decoder.patch').write_text(''.join(difflib.unified_diff(input_original.decode('utf8').splitlines(keepends=True),input_changed.decode('utf8').splitlines(keepends=True),fromfile='upstream/firmware/hal/fm1_input.h',tofile='generated/vendor/hal/fm1_input.h')),encoding='utf8')
         report['input_patch']={'original_sha256':hashlib.sha256(input_original).hexdigest(),'generated_sha256':probe.sha256(input_path),'patch':'input-decoder.patch'}
+        if experimental_ble:
+            # Reviewed full-frame fault hook and always-inline IRQ primitives.
+            # This replacement is deliberately absent from ordinary builds.
+            irq_path = staged / 'hal/fm1_irq.h'
+            irq_original = irq_path.read_bytes()
+            if hashlib.sha256(irq_original).hexdigest() != '073110bc5bd85eb0b8271d124e11d5458d7e99af638df5d43f79a20d1846daaa':
+                raise ValueError('Experimental BLE IRQ baseline changed')
+            irq_changed = (ROOT / 'firmware/fm1/ble_irq.h').read_bytes()
+            irq_path.write_bytes(irq_changed)
+            (output / 'ble-irq.patch').write_text(''.join(difflib.unified_diff(
+                irq_original.decode('utf8').splitlines(keepends=True), irq_changed.decode('utf8').splitlines(keepends=True),
+                fromfile='upstream/firmware/hal/fm1_irq.h', tofile='experimental/hal/fm1_irq.h')), encoding='utf8')
+            report['ble_irq_patch'] = {'original_sha256': hashlib.sha256(irq_original).hexdigest(),
+                'generated_sha256': probe.sha256(irq_path), 'source': 'firmware/fm1/ble_irq.h', 'patch': 'ble-irq.patch'}
+            time_path = staged / 'hal/fm1_time.h'
+            time_original = time_path.read_bytes()
+            if time_original.count(b'static inline ') != 5:
+                raise ValueError('Experimental BLE timer helper baseline changed')
+            time_changed = time_original.replace(b'static inline ', b'static __attribute__((always_inline)) inline ')
+            time_path.write_bytes(time_changed)
+            (output / 'ble-time.patch').write_text(''.join(difflib.unified_diff(
+                time_original.decode('utf8').splitlines(keepends=True), time_changed.decode('utf8').splitlines(keepends=True),
+                fromfile='upstream/firmware/hal/fm1_time.h', tofile='experimental/hal/fm1_time.h')), encoding='utf8')
+            report['ble_time_patch'] = {'original_sha256': hashlib.sha256(time_original).hexdigest(),
+                'generated_sha256': probe.sha256(time_path), 'patch': 'ble-time.patch'}
         usb_original = (upstream / "firmware/src/usb.c").read_bytes()
         usb_changed = brand_usb(usb_original, usb_product)
         usb_path = staged / "src/usb.c"
@@ -299,6 +406,13 @@ def build_candidate(toolchain: Path, libcxx: Path, upstream: Path, output: Path,
         for directory in [ROOT / "core", ROOT / "third_party/msfa/src", ROOT / "firmware/fm1",
                           staged / "hal", upstream / "firmware/src"]:
             includes += ["-I", str(directory)]
+        if experimental_ble:
+            # Original public tables remain pinned; the separately attributed
+            # chip/ble_rf_tables.h adds RAM placement only. Prefer radio/chip
+            # over the older HAL fm1_cc.h so RF helpers remain in RAM.
+            (staged / 'hal/ble_rf_tables.h').write_bytes((radio_root / 'chip/ble_rf_tables_v15.h').read_bytes())
+            includes = ['-I', str(radio_root / 'chip')] + includes
+            includes += ['-I', str(radio_root / 'chip'), '-I', str(radio_root / 'bt/ble')]
         source_files = [(upstream / p, p) for p in ["firmware/crt0.S", "firmware/hal/fm1_isr.S", "firmware/hal/fm1_vec.S"]]
         own_sources = local_source_files()
         source_files += [(p, p.relative_to(ROOT).as_posix()) for p in own_sources]
@@ -313,6 +427,8 @@ def build_candidate(toolchain: Path, libcxx: Path, upstream: Path, output: Path,
             if relative == "firmware/fm1/board.c":
                 flags += ['-DFELUCCA_ID="' + WIRE_IDENTITY + '"', "-DFELUCCA_UAC=1", "-DFELUCCA_CDC=0", "-DFELUCCA_OTA=1",
                           '-DFMER_USB_SOURCE="' + usb_path.as_posix() + '"', '-DFMER_UART_SOURCE="' + uart_path.as_posix() + '"']
+                if experimental_ble:
+                    flags += ['-DFMER_EXPERIMENTAL_BLE=1']
             checked(name, common + [optimization] + flags + includes + ["-c", str(source), "-o", str(obj)])
             report["objects"].append({"path": obj.name, "sha256": probe.sha256(obj), **probe.elf_identity(obj.read_bytes(), 1)})
             objects.append(str(obj))
@@ -356,6 +472,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--runtime', choices=('vendor-reference', 'source'), default='source',
                         help='source uses reviewed source-built libraries; candidate only, requires target qualification')
     parser.add_argument("--usb-product", choices=("FMER Test01", "FMER Citrine", "FMER"), default="FMER Test01")
+    parser.add_argument('--bluetooth-midi', '--experimental-ble', dest='experimental_ble', action='store_true',
+                        help='Include the source-built single-peer Bluetooth MIDI engine; physical qualification remains separate')
     args = parser.parse_args(argv)
     lock = json.loads(probe.LOCK.read_text(encoding="utf-8"))
     toolchain = (args.toolchain_root or ROOT / lock["toolchain"]["local_root"]).resolve()
@@ -363,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ") + "-" + uuid.uuid4().hex[:8]
     output = (args.out or ROOT / "artifacts/fm1-candidate" / stamp).resolve()
     try:
-        report = build_candidate(toolchain, libcxx, args.upstream_root.resolve(), output, args.usb_product, args.runtime)
+        report = build_candidate(toolchain, libcxx, args.upstream_root.resolve(), output, args.usb_product, args.runtime, args.experimental_ble)
     except OSError as error:
         print(str(error), file=sys.stderr)
         return 2

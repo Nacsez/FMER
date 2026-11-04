@@ -5,97 +5,115 @@
 **Six-operator FM. Virtual Analog. Four-track performance.**
 
 FMER is alternative firmware for the M-VAVE FM-1. Design sounds, record patterns,
-arrange songs and perform on the instrument. FMER Companion keeps your instruments,
+arrange songs and perform on the instrument. FMER Companion keeps instruments,
 projects and backups organized locally, with a guided firmware installer and an
 illustrated offline handbook.
 
-**Source milestone: firmware 735-r9 / Companion 735 r11.** The 735 release is prepared as a draft for maintainer review. Published 734 downloads remain unchanged until the next release is published. Pre-1.0, using the same numbered builds throughout testing.
-Read [what changed in 735](docs/release/RELEASE_NOTES_735.md).
-Read the [release status and test scope](docs/release/RELEASE_READINESS.md) for context.
+This source milestone is **firmware 736 / Companion 736 revision 2**. FMER keeps
+its numbered builds while developing toward 1.0. Check the
+[downloads page](https://github.com/Nacsez/FMER/releases) for the files actually
+published; a source commit does not publish a release.
 
 ## Start here
 
-- [Downloads and release notes](https://github.com/Nacsez/FMER/releases):
-  Companion for Windows 10/11 x64, firmware-only `.fwsc`, default-sound catalog, source, PDFs and press pack.
-- [Install FMER](docs/release/INSTALLATION_735.md): extract the entire Companion ZIP,
-  launch `FMER Companion.exe`, connect one unit and follow Firmware.
-- [Visual feature tour](docs/release/FEATURES.md): annotated screens for every major function.
-- [735 screen overview PDF](docs/release/media/fmer735-screen-sheet.pdf). Historical 734 documentation: [Feature overview PDF](docs/release/media/FMER-734-Feature-Overview.pdf),
-  [full visual manual](docs/release/media/FMER-734-Visual-Guide.pdf) and
-  [one-page shortcuts](docs/release/media/FMER-734-Shortcuts.pdf).
-- [Feedback and bug reports](https://github.com/Nacsez/FMER/issues/new/choose):
-  [what to include](docs/release/BETA_FEEDBACK.md), [roadmap toward 1.0](docs/release/ROADMAP.md)
-  and [Bluetooth engineering plan](docs/release/BLUETOOTH_PLAN.md).
+- [Downloads](https://github.com/Nacsez/FMER/releases): standalone firmware and a
+  portable Windows Companion ZIP with Help, libraries and corresponding source.
+- [Installation and recovery](docs/release/INSTALLATION_736.md).
+- [What changed in 736](docs/release/RELEASE_NOTES_736.md).
+- [Offline Help](host/help/index.htm): open locally or from Companion.
+- [Feedback and problems](https://github.com/Nacsez/FMER/issues/new/choose): include
+  the build and reproduction steps. Companion can export diagnostics for review
+  before you share them.
 
-No Python installation, cloud account or hosted web page is required for the
-portable Windows app. Extract the ZIP before launching it; keep its files together.
-The app is unsigned and opens its interface in your own browser.
+The release attachments include an actual-screen atlas, illustrated feature
+guide, shortcut sheet and press pack. Screens are captured from FMER's renderer;
+illustrative values are not recordings of your instrument.
 
-## An instrument for sound design and performance
+[![FMER 736 screen sheet](docs/release/media/fmer736-screen-sheet.png)](docs/release/media/fmer736-screen-sheet.pdf)
 
-| Area | Source build 735 |
-|---|---|
-| Engines | Six-operator FM with 32 algorithm diagrams and standard DX7 interchange; Virtual Analog with sine, saw, square, triangle and noise. |
-| Playing modes | 1V glide, 6V polyphony, or four independent mono parts in 4T. |
-| Instruments | Two editable 64-slot banks, A and B. Either engine in either bank. Choose among 192 original sounds in four curated loadouts or create your own. |
-| Effects | Reorderable filter, reverb, delay, chorus, phaser and drive. Four reverb models, synced delay, four chorus/phaser profiles, stored routing and LFO modulation. |
-| Arpeggiator | 11 types including Strum, octave range, latch, triplets, gate and swing. Record generated notes to patterns. |
-| Patterns and songs | 16 projects; 16 patterns per project with up to 64 steps each. Four song lanes, 32 entries per lane, repeats and transpose. |
-| Performance | Track volume, mute, solo, FX routing, patch, pattern and run controls; next-bar launches and expanded waveform views. |
-| Connections | USB MIDI notes, controls and clock; split/merged track channels; direct two-unit USB links; TRS MIDI input. |
-| Companion | Local library organization, DX7 import/export, musical backup/restore, compatible installation and offline Help. |
+[Screen-sheet provenance](docs/release/SCREEN_ATLAS_736.md) identifies the exact
+renderer and captured scope.
 
-![FMER735 screen overview: 42 views](docs/release/media/fmer735-screen-sheet.png)
+## On the instrument
 
-[Download the screen overview PDF](docs/release/media/fmer735-screen-sheet.pdf). The release screen-atlas ZIP contains all 56 captured views plus six social cards.
+- Six-operator FM with DX7-style patch import and a Virtual Analog engine with
+  sine, triangle, saw, square and noise waveforms.
+- Six voices for a single instrument, mono glide, or four independent mono
+  tracks. The four tracks share the available effects engine.
+- Two editable banks of 64 instruments. The 224-sound Expressions library and
+  five 64-instrument profiles offer Balanced, Leads and Bass, Pads and Ambient,
+  Drums and Percussion, and Arps and Textures collections.
+- Reorderable filter, drive, chorus, phaser, delay and reverb. Selectable filter
+  types, modulation-effect flavors, four reverb characters and tempo-synced or
+  millisecond delay. LFO modulation has its own controls.
+- Eleven arpeggiator types, including Strum; latch, octave range, swing and gate.
+- Sixteen project slots, sixteen patterns per project and up to 64 steps per
+  pattern. Record notes, rests and ties, or edit steps directly.
+- A four-track mixer, independently queued patterns and a four-lane song
+  arrangement with up to 32 entries per lane, repeats and transposition.
+- USB and TRS MIDI input, USB MIDI output, direct two-unit USB linking and
+  two-FMER Bluetooth MIDI pairing. Clock and note routing are separate settings.
+- USB audio capture of the main mix, reactive scopes, live lighting, a
+  high-contrast display and an estimated battery percentage.
+- Quiet startup checkpoints for the working instrument and arrangement, separate
+  from named projects. Pending changes still need a completed save before power-off.
 
-Screens use the production renderer with illustrative musical state; Companion
-screens use an isolated demonstration library. They are not physical LCD photographs.
+Bluetooth carries MIDI, **not audio**. The supported peer workflow is two FMER
+units; this does not promise three-unit groups, every computer's Bluetooth stack
+or compatibility with other firmware. USB audio is the main mix, not four
+independent track stems. The FM-1's TRS MIDI connector is input-only.
 
-## Compatibility and current limits
+## Companion
 
-Effects are shared across tracks. USB audio carries the combined mix, not four
-separate stems. Battery percentage is estimated. TRS MIDI is input-only and direct
-USB links support one peer. Bluetooth and macOS/Linux binaries are deferred.
-GitHub links provide manual software and sound-pack downloads; automatic downloading is not implemented. Companion includes 192 original Expressions instruments, four 64-slot profiles, the 64-sound Classic collection and 128 separately labeled OEM V15 voices. Named instrument setups retain independent bank choices. See [Companion sound catalogs and compatibility](docs/release/COMPANION_R4.md) and [save-workflow QA correction](docs/release/COMPANION_R5_QA.md).
+Companion runs locally on Windows 10/11 x64. Extract the entire ZIP and launch
+`FMER Companion.exe`; no Python installation or hosted service is required. It
+opens its local interface in your browser. Use **Quit** to stop the local service.
+The application is unsigned; verify the release checksum and source before
+running it. macOS and Linux packages are not provided yet.
 
-The installer checks the supported memory layout and preserves compatible
-identity/calibration regions. Unknown layouts are rejected. Stock patch backup,
-universal alternate-firmware migration and dead-bootloader recovery are not
-promised. Third-party installation has separate qualification limits even when
-the FWSC file format is accepted. See [installation](docs/release/INSTALLATION_735.md)
-and [readiness](docs/release/RELEASE_READINESS.md).
+Manage and rename instruments, import compatible patches, organize projects,
+build loadout profiles, assign either 64-slot bank and keep backups for named
+instruments. Names are your library labels, not proof of hardware identity.
+Firmware installation checks the connected unit and package before writing.
+The GitHub link opens published updates; updates are not installed silently.
 
-## Documentation and media
+Original V15 recovery and V16 migration have different constraints. Read the
+[installation guide](docs/release/INSTALLATION_736.md) before changing firmware.
+Companion does not offer an unguarded erase or universal brick repair.
 
-The included [offline handbook](host/help/index.htm) runs from disk or inside
-Companion. Download the source or Companion ZIP to use its HTML search and menus;
-GitHub's file viewer does not run the handbook as a website.
+## Current limits
 
-[Marketing copy](docs/release/MARKETING_COPY.md) ·
-[Video scripts](docs/release/VIDEO_SCRIPTS.md) ·
-[Media and logo rights](docs/release/ARTWORK.md) ·
-[Source/build instructions](docs/SOURCE_BUILD.md)
+Two-FMER MIDI, received-note USB audio, mixed four-track performance and saved-state
+recall after power-off have passed the defined hardware checks. The ten-minute
+combined workload stayed below the unchanged CPU reserve threshold. See the
+[qualification record](docs/release/QUALIFICATION_736_R2.md) for exact scope and
+retained earlier failures.
 
-## Build and contribute
+Bluetooth audio and groups of three or more are not included. Broader radio range,
+PC/other-firmware compatibility, musical clock jitter, power use and battery
+endurance still need measurement. Nonzero receive-error counters and small sampled
+MASTER changes remain recorded; the earlier unexplained gain anomaly is not closed.
+No constant-gain or every-patch/session guarantee is implied. Keep backups and
+report reproducible problems.
 
-C++17, CMake and Python support the host tools. The target uses the separately
-supplied pinned JieLi pi32v2 toolchain and libc++ headers. The reviewed incorporated
-Felucca sources and notices are included. Follow [SOURCE_BUILD.md](docs/SOURCE_BUILD.md);
-ordinary build/test automation must not open or flash hardware.
+## Source and attribution
 
-Testing and feedback are welcome through issues; no one needs to test every area.
-Companion exports optional diagnostic summaries for review and manual sharing.
-Outside pull requests require prior maintainer permission. The owner directs the
-official project; this participation policy does not restrict GPL rights.
+Original FMER firmware, Companion, original sounds and owner-supplied artwork
+are **GPL-3.0-only**. See [LICENSE](LICENSE), [LICENSING.md](LICENSING.md),
+[NOTICE](NOTICE) and [DEPENDENCIES.md](DEPENDENCIES.md) for component-specific
+licenses and attribution. OEM V15 patches retain their separate notices;
+V16 patches are not bundled without established redistribution rights.
 
-Original FMER code, Companion, default instruments and splash are **GPL-3.0-only**.
-Keep [LICENSE](LICENSE), [LICENSING.md](LICENSING.md), [NOTICE](NOTICE) and dependency
-notices. Felucca supplies board support, MSFA the FM foundation, and SLOOP the updater
-foundation. No private device dumps, stock firmware executables or compiler binaries are included.
-The separate OEM V15 voice catalog uses the publisher's Apache-2.0 public data
-and retains its source attribution and notices.
+FMER builds on work from the FM-1 community, including Felucca's hardware and
+I/O groundwork, the MSFA FM engine and SLOOP-derived components. Their licenses
+and provenance remain part of the source distribution. No endorsement by those
+projects or M-VAVE is implied.
 
-734-r2 replaces vendor runtime archives with included Newlib/LLVM source while
-keeping the musical application unchanged. The public configuration-data recipe
-allows package rebuilds without a private unit dump. [Review and test scope](docs/release/RUNTIME_REVIEW_734.md).
+Read [SOURCE_BUILD](docs/SOURCE_BUILD.md) to reproduce the exported source.
+The 736 revision 2 radio target requires `--runtime source --usb-product FMER
+--bluetooth-midi`; the guide provides the complete command and pinned compiler
+prerequisites. The builder's radio-off defaults are a different target.
+Development evidence and private device backups are not public build inputs.
+Feedback is welcome; code-contributor status is reserved. Please read
+[CONTRIBUTING](CONTRIBUTING.md) before proposing code changes. Project direction
+and release publication remain with the maintainer.

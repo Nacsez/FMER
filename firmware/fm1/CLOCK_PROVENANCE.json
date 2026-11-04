@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "scope": "Bounded early-boot application clock adapter; not a bootloader replacement or a runtime frequency control",
+  "upstream": {
+    "repository": "https://github.com/jvitkauskas/m-bootloader",
+    "commit": "64b74d009e6d21fe85ca60754b7c01d438214804",
+    "path": "src/platform.c",
+    "function": "hal_clock_a",
+    "git_blob": "fb339aa1207b7f6b3638ef79fa3503bf63fd57d4",
+    "sha256": "14d07819b760e62e34e814d62203122beda15e8401367a11b49e4e01a52282e8",
+    "license": "MIT",
+    "copyright": "2026 Julius Vitkauskas",
+    "retained_source": "third_party/m_bootloader/src/platform.c",
+    "retained_license": "third_party/m_bootloader/LICENSE",
+    "license_sha256": "6657fd9d14b94d7dbecc5a08d17453890a38d57f20916c3812d062073c3b28b5"
+  },
+  "adaptation": {
+    "path": "firmware/fm1/clock_boot.h",
+    "sha256": "81c3a86771675a6018802e78846b2566ae99c193eef2b7709eb0177d943a6812",
+    "license": "GPL-3.0-only; retained MIT attribution for the incorporated register sequence",
+    "unchanged_elements": ["15 clock-register write order", "register addresses", "field masks", "PLL and divider constants"],
+    "changes": [
+      "Only exact known320MHz input configuration can enter mutation; existing360MHz is a no-op and unknown configurations are untouched",
+      "Execution and all mutation/failure dependencies reside in copied application RAM",
+      "Bounded oscillator-derived TIMER4 settling replaces ROM-context iteration counts; elapsed-delay equivalence is not claimed",
+      "Readback after each write and final protected bus-register preservation checks",
+      "Retained failure diagnostics and prearmed existing watchdog-rescue counter before the first hardware write"
+    ]
+  },
+  "boundaries": [
+    "No modification to included upstream files or source-built ROM helper bytes",
+    "No SFC/SPI, oscillator, supply, flash, calibration, boot-region or musical-storage writes",
+    "Register configuration is not an electrical frequency or PLL-lock measurement",
+    "Source and host tests do not qualify board power, temperature, battery runtime or physical failure recovery",
+    "Target qualification is recorded separately from this source-provenance record"
+  ]
+}

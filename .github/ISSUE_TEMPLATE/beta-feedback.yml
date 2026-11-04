@@ -1,6 +1,6 @@
-name: Beta feedback
+name: Feedback
 description: Report your FMER testing experience; all test areas are optional.
-title: "[Beta] "
+title: "[Feedback] "
 labels: ["feedback", "triage"]
 body:
   - type: markdown
@@ -10,7 +10,7 @@ body:
     id: versions
     attributes:
       label: Versions and setup
-      description: Full Companion footer version (for example 734 r5), firmware, OS, starting firmware and connections. The diagnostic export may show only 734.
+      description: Full Companion footer version (for example 736 r2), firmware, OS, starting firmware and connections. Older diagnostic exports may omit the Companion revision.
   - type: checkboxes
     id: areas
     attributes:
@@ -22,7 +22,7 @@ body:
         - label: FX or arpeggiator
         - label: Sequencer, Song or mixer
         - label: Saving and recall
-        - label: MIDI or USB audio
+        - label: MIDI, Bluetooth MIDI or USB audio
         - label: Standalone use, battery or navigation
   - type: textarea
     id: experience
@@ -37,4 +37,4 @@ body:
     id: diagnostics
     attributes:
       label: Diagnostic summary or media
-      description: Attach the companion Beta feedback export (ZIP if needed). Review for personal information first. Media is optional.
+      description: Attach the companion Feedback & support export (ZIP if needed). Review for personal information first. Media is optional.

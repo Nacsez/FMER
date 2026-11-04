@@ -1,15 +1,13 @@
-import hashlib
 from pathlib import Path
 import tempfile
 import unittest
-from unittest import mock
 
 from tools import build_fm1_candidate as build
 
 
 class Fm1BuildTests(unittest.TestCase):
     def test_709_build_includes_factory_presets_and_native_state_provenance(self):
-        self.assertEqual(build.WIRE_IDENTITY, "FM-1_735")
+        self.assertEqual(build.WIRE_IDENTITY, "FM-1_736")
         sources = build.local_source_files()
         headers = build.local_header_files()
         self.assertIn(build.ROOT / "core/factory_presets.cpp", sources)
@@ -29,6 +27,34 @@ class Fm1BuildTests(unittest.TestCase):
             self.assertEqual(build.optimization_for_source(name), "-O2")
         for name in ("firmware/fm1/board.c", "core/patch.cpp", "firmware/crt0.S"):
             self.assertEqual(build.optimization_for_source(name), "-Oz")
+
+    def test_rf_script_remains_data_and_renderer_stays_inside_guarded_code(self):
+        sections=[dict(name='.data',address=0x1c08000,size=7900,load_address=0x02050000),
+                  dict(name='.ram_text',address=0x1c00000,size=24000,load_address=0x02044000)]
+        render='_ZN4fmer5Synth4Impl6renderEPS1_PfmS3_hh'
+        symbols={'ble_rf_prog':(0x1c08000,5795),render:(0x1c04000,4096)}
+        result=build.validate_hot_placements(sections,symbols)
+        self.assertEqual(result['rf_script']['section'],'.data')
+        self.assertEqual(result['synth_render']['section'],'.ram_text')
+        for bad in ({'ble_rf_prog':(0x1c04000,5795)}, {'ble_rf_prog':(0x1c08000,5796)},
+                    {render:(0x1c08000,4096)}, {render:(0x1c05b00,4096)}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                build.validate_hot_placements(sections,bad)
+        sections[0]['load_address']=None
+        with self.assertRaises(ValueError):build.validate_hot_placements(sections,symbols)
+
+    def test_rf_interpreter_data_bytes_match_the_pinned_original(self):
+        import hashlib,re
+        root=build.ROOT/'third_party/ble_own/chip'
+        payloads=[]
+        for filename in ('ble_rf_tables.h','ble_rf_tables_v15.h'):
+            source=(root/filename).read_text(encoding='utf8')
+            array=source.split('ble_rf_prog[5795] = {',1)[1].split('};',1)[0]
+            payloads.append(bytes(int(v,16) for v in re.findall(r'0x([0-9a-fA-F]+)',array)))
+        self.assertEqual(payloads[0],payloads[1])
+        self.assertEqual(len(payloads[0]),5795)
+        self.assertEqual(hashlib.sha256(payloads[0]).hexdigest(),
+                         'df0b4e689e0e4f46a6cd88b1f75e4749566e736839405bb28faca54b7eea7238')
 
     def test_regions_accept_expected_xip_ram_and_pool(self):
         build.validate_regions([
@@ -86,14 +112,13 @@ class Fm1BuildTests(unittest.TestCase):
             build.usb_descriptor("A" * 127)
 
     def test_usb_patch_preserves_unrelated_code_and_loader_descriptor(self):
-        source = (b"/* retained license */\nstatic const uint8_t STR1[] = {4, 3, 'X', 0};\n"
-                  b"#ifdef FELUCCA_LOADER\nstatic const uint8_t STR2[] = {4, 3, 'L', 0};\n#else\n"
-                  b"static const uint8_t STR2[] = {16, 3, 'F', 0, 'e', 0, 'l', 0, 'u', 0, 'c', 0, 'c', 0, 'a', 0};\n#endif\n"
-                  b"    if (cin == 0xFu && (st == 0xF8u || st == 0xFAu || st == 0xFBu || st == 0xFCu)) {\n    }\n")
-        with mock.patch.object(build, "USB_SHA256", hashlib.sha256(source).hexdigest()):
-            changed = build.brand_usb(source).decode()
-        self.assertIn("/* retained license */", changed)
-        self.assertIn("static const uint8_t STR2[] = {4, 3, 'L', 0};", changed)
+        path=build.FELUCCA/'firmware/src/usb.c'
+        source=path.read_bytes();original=source.decode()
+        changed=build.brand_usb(source).decode()
+        self.assertTrue(changed.startswith(original[:original.index('#include')]))
+        loader=original.split('#ifdef FELUCCA_LOADER',1)[1].split('#else',1)[0]
+        self.assertIn(loader,changed)
+        self.assertEqual(path.read_bytes(),source,"upstream source is never modified in place")
         self.assertIn(build.usb_descriptor("FMER"), changed)
         self.assertIn(build.usb_descriptor("FMER Test01"), changed)
         self.assertIn('cin == 3u && st == 0xF2u',changed)

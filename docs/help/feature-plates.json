@@ -1,6 +1,6 @@
 {
-  "firmware": "FM-1_735",
-  "date": "2026-10-24",
+  "firmware": "FM-1_736",
+  "date": "2026-11-03",
   "capture_scope": "Actual production renderer with illustrative fixtures; actual isolated Companion browser captures; no physical display photographs",
   "features": [
     {
@@ -19,7 +19,7 @@
       "title": "Six-operator FM",
       "topic": "fm",
       "file": "feature-fm-synthesis.svg",
-      "summary": "Four-voice FM sound design with DX7-style voice exchange.",
+      "summary": "Six-voice FM sound design with DX7-style voice exchange.",
       "frames": [
         "guide-fm-edit-0.png",
         "guide-fm-edit-4.png"
@@ -267,6 +267,17 @@
       ]
     },
     {
+      "slug": "startup-recall",
+      "title": "Resume the working instrument",
+      "topic": "projects",
+      "file": "feature-startup-recall.svg",
+      "summary": "A quiet checkpoint is separate from named instruments and projects.",
+      "frames": [
+        "guide-glo-8.png",
+        "guide-save-project.png"
+      ]
+    },
+    {
       "slug": "midi",
       "title": "Wired MIDI and clock",
       "topic": "midi",
@@ -285,6 +296,28 @@
       "summary": "Connect two powered FMER units without a computer.",
       "frames": [
         "guide-glo-5.png"
+      ]
+    },
+    {
+      "slug": "bluetooth-pair",
+      "title": "Pair two instruments with Bluetooth MIDI",
+      "topic": "bluetooth",
+      "file": "feature-bluetooth-pair.svg",
+      "summary": "A wireless MIDI connection, with explicit ready and disconnected states.",
+      "frames": [
+        "panel-bluetooth-discoverable.png",
+        "panel-bluetooth-found.png"
+      ]
+    },
+    {
+      "slug": "bluetooth-routing",
+      "title": "Choose notes and clock separately",
+      "topic": "bluetooth",
+      "file": "feature-bluetooth-routing.svg",
+      "summary": "Pairing does not silently change the musical routing.",
+      "frames": [
+        "panel-bluetooth-ready.png",
+        "panel-midi-clock.png"
       ]
     },
     {
@@ -370,6 +403,14 @@
       "frames": []
     },
     {
+      "slug": "paired-bluetooth",
+      "title": "Two-unit Bluetooth clock workflow",
+      "topic": "workflows",
+      "file": "workflow-paired-bluetooth.svg",
+      "summary": "Radio role is independent of timing role. One peer, no Bluetooth audio. To use independent tempos again, select Internal.",
+      "frames": []
+    },
+    {
       "slug": "safe-install",
       "title": "Companion installation workflow",
       "topic": "workflows",
@@ -387,14 +428,15 @@
     }
   ],
   "inputs": {
-    "firmware/fm1/ui.h": "c70ec63646ab407dd18aa0ec1d07fb741c818640ef7ed0f8b860ae938472e2a5",
-    "firmware/fm1/panel_model.h": "ac40655c5998e17ed7274a417f1c33efa02a9c21ea305bfa80b3dd839acf779c",
-    "tools/feature_capture.cpp": "8d3b57e2eab3b07a6b9e77a4e9818a922357fa24f6b9d43dd40c2e3fa973e9d0",
-    "tools/build_release_media.py": "3e52b06ec6a0e16ac3345e66a31f8f2bf9e32e71ccbab90ba5214381f8a97c28"
+    "firmware/fm1/ui.h": "a4c70b61ca9ad1def1b5b5c542107355391d571fa98e29ff1b410e9de0f13b52",
+    "firmware/fm1/panel_model.h": "f4098d5ccd8659f537cd58c4b111e8d57da6aeb71783820803fadd797becfb88",
+    "tools/feature_capture.cpp": "615f0ba19dc53f359fa295c9b3c81790cb9ee16ed67454036de53404df8d7824",
+    "tests/fm1_ui_tests.cpp": "190b2753d19ea00fdc9c251133045105b804bbe3f9c42f4fd94725ac31794ac0",
+    "tools/build_release_media.py": "a478f40a4e1cd5d8629dbfe189878a6fda76536ab7dd78212ffe65e1c913310f"
   },
   "source_images": {
-    "guide-glo-0.png": "a714fb2dc1a3fcd252c4f985f006bfe1f17398d5b58aa11ebdc6edc2ad8b1cb9",
-    "guide-mono-glide.png": "eef3dffbb96218be6967fcf66cd02a5a923d741340455ddad0446127558840f4",
+    "guide-glo-0.png": "73c8501cf22a7835235ef81fc1a100f27f9ea6cc346732ab8f83e42491f37a16",
+    "guide-mono-glide.png": "e4f641979a6b91dd621554121c95abe75c88ca8fcbd53c9c391410fcdb9c4997",
     "guide-fm-edit-0.png": "0d23fc0e77c4ea46cba47c0f6a88545f78f0a65dedbb294f9a59cb0b84088b5e",
     "guide-fm-edit-4.png": "515acdf915b608ef60e3410ad50d2b98300f0f9cb22af45375c675ade30b61aa",
     "guide-fm-env.png": "cc6eab7392fbc7c46af4297a972428881272a476d35584d95d80d0cd20af1bd8",
@@ -410,8 +452,8 @@
     "guide-filter-2.png": "05eed7c99343a3b76dc4520aacc48b620b868dc7897f4801460c0e25d3bb75e9",
     "guide-home.png": "d930e40c6c2f0c283acfa8d8f2f660348958a952a0ffd00e5ef9b61ec1872dcd",
     "guide-fx-0.png": "0dee68d84647fd31589db41d304d2214cbdbdfed9a797580133d5517a10d055d",
-    "guide-fx-2.png": "3b658b3aea20da079c071c1a0f526db599fccdd2a5b83cfaf39e4da7d1a84651",
-    "guide-delay-sync.png": "3dabe76e373f403ac80a9acabe50855aaa88d392305912ce6adb51db05521436",
+    "guide-fx-2.png": "c68072b9c514ecb7b16d168fb3378082fec355e1570880f5017fc0f83fad9865",
+    "guide-delay-sync.png": "ec7eb978075b995e892148d771041f10a7b9f801cef24ec5679e69461d5737c4",
     "guide-fx-1.png": "d67e846b4294d3cd20183dfb90174276e0daaa7160e6aa19c770c4b8c8949700",
     "guide-phaser.png": "f246402e24dec32832f3a0728fc2b2a966a6ab8d8397dcf67edba67a0fafb196",
     "guide-fm-lfo-0.png": "e3f22992cb88c2e9658fa0742ac60fa7d2adda8c5f4b30b3a7822e083207a1d3",
@@ -434,15 +476,20 @@
     "guide-song-setup.png": "d0a249651a295a3b887d13e821a844458ee241768a61b0302e889504c53de227",
     "guide-scope.png": "98834d453f5079a136d3910ab39a6e3f756c060012bf9a46a1767c83d4bc2fa6",
     "guide-scope-4t.png": "cea5fee21d47d8def5b3540da3dbbfe32416a1c0110f8b1a4041165632b2d9e8",
-    "guide-glo-6.png": "16039bb92c2bc4b2757d3d30dcd4f405f0cc985059829c0250f7f22a48bc1343",
+    "guide-glo-6.png": "24cebbdf8922f4e01e9ce95af0e1df3d8abba5a8438712e5e17d601d0a3610f3",
     "guide-save-project.png": "28f933fa8f43afa807dd6e45d41d72b4ea4070982ebf66125b6a840aef5c69d2",
-    "guide-glo-3.png": "599ba0aeba57c5d3b538458f8288b695ef73875de4d755e948f98800756474b7",
-    "guide-glo-4.png": "8cb46204fe3145646097be2bf17f952655b37c8f6aec3a81e330bc30503198a4",
-    "guide-glo-5.png": "903432ba964d3d4876b74ece9ce89c91852ca7f8a175f12fc5c2bc86e4437afa",
-    "app-library.png": "53119670e1d56aa677faab3cdc92aa0ab1937e2bb49c181cbfe741b50a4b9b8f",
-    "app-editor.png": "2f50f75728b846bd901cc24b51bfe6c6b098c0658611fb0d30d5c0a664582870",
-    "app-backups.png": "11de3b2db48a99d6e15a894918b44d3806f8b0982d6583ec5c39571f7a78a246",
-    "app-firmware.png": "ac74a0825d8998747a3d0fa5d137a17210cea8e4db1c47abac564bbcaa2c2a66",
-    "app-transfer.png": "e6c954eea3c1a0dd541ce87abc34405c72614582a37fe27c592651d4def626db"
+    "guide-glo-8.png": "1fc7fb204bc57b49e531a31989462be69582d0f6869ed33340ebbf65b0978b11",
+    "guide-glo-3.png": "958cea08aa6d7542b7e69ed40cffc7af67b30c226c2522c4507b202bc6512c05",
+    "guide-glo-4.png": "27aed1cf74f4940d4776e555eea8616c3217f6dc5b7a0b27557045848d051ea2",
+    "guide-glo-5.png": "35f5b2cc0eeccb6bc3448422e96cd2e1e0c73dc963658ca10d5cfb90f06d1e28",
+    "panel-bluetooth-discoverable.png": "ee48990d7ae991e26a25e7585259d056cf87f7f8a2d27fafbf84e766f450a156",
+    "panel-bluetooth-found.png": "35ca0ea92a455ba7852589bccb3cb1d9f30d66a94ec4c13ec6a5747a24197c79",
+    "panel-bluetooth-ready.png": "a28ea09ed1a340842c15d3807072ca95b6da3aad496a56278206ae49f9236a7f",
+    "panel-midi-clock.png": "357429e5d71aa8f1c8f416d69a1e10cf5a8bb61b3348a57dc03269e81498503d",
+    "app-library.png": "4d790aca9d8a113e17e8be26ba3f396536c8664809245030d026fcb0d4654565",
+    "app-editor.png": "402dcfd7c7a3a48e6d2a3ab29719cc6a2c5069f17db5ca2fb53928a99aa64ad8",
+    "app-backups.png": "af9e2444fbc422afd564286abc2288fa993671f6a8c92f3f9a9973935345d4e4",
+    "app-firmware.png": "e6fd3b2fc584a2768aa15362bd9a1cc00cba13d18c2c498e0666782bce847b4f",
+    "app-transfer.png": "d052b96aa7b7141ec5a1a1e35e6b1dd316519f8ccc72b4db97a71f09b780ca4b"
   }
 }

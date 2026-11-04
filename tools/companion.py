@@ -1,4 +1,4 @@
-"""FMER companion: local dual-bank editor and exact-core audition. Explicit734 device sync is opt-in."""
+"""FMER companion: local dual-bank editor and exact-core audition. Explicit736 device sync is opt-in."""
 import argparse
 import base64
 import json
@@ -51,7 +51,7 @@ def handler_for(executable,root,legacy_root=None):
                     return self.send(200,library.canonical(dict(inputs=names('inputs'),outputs=names('outputs'))))
                 except Exception as error:return self.send(503,library.canonical({'error':str(error)}))
             if self.path=='/api/algorithms':return self.send(200,(sandbox.ROOT/'host/fm_algorithms.json').read_bytes())
-            if self.path=='/api/health':return self.send(200,library.canonical(dict(app='FMER Companion 735',workspace=str(sandbox.ROOT),pid=os.getpid(),data_root=str(Path(root).resolve()),profile=bank.PROFILE,source=source)))
+            if self.path=='/api/health':return self.send(200,library.canonical(dict(app='FMER Companion 736',workspace=str(sandbox.ROOT),pid=os.getpid(),data_root=str(Path(root).resolve()),profile=bank.PROFILE,source=source)))
             if self.path=='/':return self.send(200,(sandbox.ROOT/'host/companion_app.html').read_bytes(),'text/html; charset=utf-8')
             if self.path=='/editor':return self.send(200,(sandbox.ROOT/'host/companion.html').read_bytes(),'text/html; charset=utf-8')
             if self.path=='/api/catalog':
@@ -65,9 +65,13 @@ def handler_for(executable,root,legacy_root=None):
                 try:return self.send(200,library.canonical(units.snapshot()))
                 except (ValueError,OSError) as e:return self.send(400,library.canonical({'error':str(e)}))
             if self.path=='/api/capabilities':return self.send(200,library.canonical(jobs.capabilities()))
+            if self.path=='/api/recovery':return self.send(200,library.canonical(jobs.recovery.summaries()))
             if self.path.startswith('/api/jobs/'):
                 try:
                     value=self.path[len('/api/jobs/'):]
+                    if '/recovery-backup/' in value:
+                        identifier,name=value.split('/recovery-backup/',1)
+                        return self.send(200,jobs.recovery.backup_file(identifier,name),'application/json' if name.endswith('.json') else 'application/octet-stream')
                     result=jobs.backup(value[:-7]) if value.endswith('/backup') else jobs.status(value)
                     return self.send(200,library.canonical(result))
                 except (ValueError,OSError) as e:return self.send(404,library.canonical({'error':str(e)}))
@@ -79,7 +83,7 @@ def handler_for(executable,root,legacy_root=None):
                 if not path.is_file():return self.send(404,b'{}')
                 mime={'.htm':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript','.json':'application/json','.png':'image/png','.svg':'image/svg+xml','.txt':'text/plain; charset=utf-8'}[path.suffix]
                 return self.send(200,path.read_bytes(),mime)
-            if self.path in ('/companion_app.js','/companion_loadouts.js','/companion_units.js','/companion_app.css'):
+            if self.path in ('/companion_app.js','/companion_loadouts.js','/companion_units.js','/companion_recovery.js','/companion_app.css'):
                 return self.send(200,(sandbox.ROOT/'host'/self.path[1:]).read_bytes(),'text/javascript' if self.path.endswith('.js') else 'text/css')
             if self.path=='/lab':return self.send(200,(sandbox.ROOT/'host/sandbox.html').read_bytes(),'text/html; charset=utf-8')
             if self.path.startswith('/auditions/'):
@@ -112,6 +116,8 @@ def handler_for(executable,root,legacy_root=None):
                 except (ValueError,TypeError):return self.send(400,b'{}')
             if self.path=='/api/quit':
                 if not self.local_request():return self.send(403,b'{}')
+                try:companion_jobs.companion_recovery.assert_device_available(root)
+                except library.LibraryConflict as error:return self.send(409,library.canonical({'error':str(error)}))
                 with jobs.guard:
                     if jobs.active:return self.send(409,library.canonical({'error':'Wait for the current device operation before quitting.'}))
                     jobs.closing=True

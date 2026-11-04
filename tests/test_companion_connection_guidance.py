@@ -3,7 +3,35 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 import companion_errors
 
+
+class PostWriteGuidanceTests(unittest.TestCase):
+    def test_transferred_but_unverified_precedes_nested_generic_connection_errors(self):
+        prefix='The firmware transfer finished, but its startup could not be confirmed over USB.'
+        for detail in ('midiInAddBuffer returned MMRESULT 6',
+                       'Timed out waiting for FM-1_736; [discovery:no_ports]',
+                       'Multiple candidate instruments', 'Final-verification USB target changed'):
+            with self.subTest(detail=detail):
+                result=companion_errors.explain(prefix+' Details: '+detail)
+                self.assertEqual(result['title'],'Firmware transferred; startup not yet verified')
+                self.assertIn('not yet verified',result['explanation'])
+                self.assertIn('without writing',result['next_step'])
+                self.assertIn('Do not start another firmware installation',result['next_step'])
+                self.assertNotIn(detail,result['explanation'])
+
+    def test_unqualified_generic_errors_do_not_claim_a_completed_transfer(self):
+        for message in ('midiInAddBuffer returned MMRESULT 6','Stage 2 timed out',
+                        'Timed out waiting for FM-1_736; [discovery:no_ports]'):
+            self.assertNotEqual(companion_errors.explain(message)['title'],
+                                'Firmware transferred; startup not yet verified')
+
 class Guidance(unittest.TestCase):
+    def test_v16_layout_refusal_is_not_reported_as_a_cable_failure(self):
+        result=companion_errors.explain('This FM-1 is running Original V16, which uses a different storage layout. It needs a V16 migration installer that preserves that layout; this route is not ready yet. No updater or firmware data was sent. You can still use V16 Bank Export to save instruments as DX7 files.')
+        self.assertIn('different installation route',result['title'])
+        self.assertIn('No updater or firmware was sent',result['explanation'])
+        self.assertIn('Bank Export',result['next_step'])
+        self.assertNotIn('reconnect',result['next_step'])
+
     def test_discovery_distinguishes_device_from_patches(self):
         for reason, title in [('no_ports','connection not found'),('unrecognized_ports','connection not found'),('incomplete_pair','Only one'),('identity_timeout','no usable firmware reply')]:
             with self.subTest(reason=reason):

@@ -26,7 +26,7 @@ static int32_t q15[256],abuf[512];
 static uint32_t FM1_ALNK_CON0=0x800,previous_start,stop_count;
 static uint32_t severe_streak;
 static uint32_t fm1_audio_free_half(){return 0;}
-static uint32_t fake_ticks,fm1_ms,timer_last,input_scans,uac_calls,usb_calls,uart_calls,recover_calls;
+static uint32_t fake_ticks,fm1_ms,timer_last,input_scans,uac_calls,uac_pauses,usb_calls,uart_calls,recover_calls;
 static uint32_t trace_kind,trace_result,trace_apply,trace_quiet;
 static bool inject_key;
 #define FM1_TICKS_PER_US 24u
@@ -34,6 +34,7 @@ static uint32_t irq_save(){return 0;}
 static void irq_restore(uint32_t){}
 static uint32_t fm1_ticks(){return fake_ticks+=24u;}
 static void fm1_audio_stop(){FM1_ALNK_CON0&=~0x800u;++stop_count;}
+static void uac_pause(){++uac_pauses;}
 static void fm1_timer5_ack(){}
 static void fm1_input_tick(){++input_scans;}
 static void uac_service(){++uac_calls;}
@@ -103,7 +104,8 @@ int main()
  for(auto before:{4u,1u}) {
   const auto desired=before==4?1u:4u;prepare(before,desired);
   fmer_dsp_midi(0x90,60,90,3);
-  const auto before_state=snapshot();production_pause();
+  const auto before_state=snapshot();const auto pauses=uac_pauses;production_pause();
+  check(uac_pauses==pauses+1,"accepted native handoff explicitly pauses USB audio before quiet adoption");
   check(native_import_ready==2&&!native_main_owner&&native_last_import_result==FMER_NATIVE_BUSY,"IRQ admits handoff without acknowledging unfinished adoption");
   check(!(FM1_ALNK_CON0&0x800u)&&!previous_start&&same(before_state,snapshot()),"IRQ stops DMA and resets period epoch without mutating music");
   check(fmer_dsp_active()!=0,"IRQ handoff does not prematurely panic voices");
@@ -119,7 +121,8 @@ int main()
  }
  for(unsigned command=0;command<2;command++) {
   prepare(4,1);fm1_in.notes=0;mi_w=mi_r+1;
-  auto before=snapshot();production_import_block();auto after=snapshot();
+  auto before=snapshot();const auto pauses=uac_pauses;production_import_block();auto after=snapshot();
+  check(uac_pauses==pauses,"queued MIDI refusal leaves USB audio running");
   check(native_last_import_result==FMER_NATIVE_STALE && !native_import_ready,"queued MIDI makes import stale before mutation");
   check(mi_w-mi_r==1 && keys_previous==0,"refused restore preserves queued MIDI and physical-key bookkeeping");
   check(same(before,after) && before.source_generation==after.source_generation,"refused queued-MIDI restore leaves full native state untouched");

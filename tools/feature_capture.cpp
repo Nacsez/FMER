@@ -5,9 +5,12 @@
 #include "../tests/fm1_ui_tests.cpp"
 #undef main
 #include <cmath>
+#include <cstdlib>
 
 int main(int argc,char** argv) {
-    if(argc!=2)return 2;
+    if(argc<2||argc>3)return 2;
+    const unsigned build=argc==3?static_cast<unsigned>(std::atoi(argv[2])):736;
+    if(build<734||build>999)return 2;
     const std::string prefix=argv[1];
     fmer_controls_t c{};for(unsigned i=0;i<FMER_PARAM_COUNT;i++)c.value[i]=fmer_control_min(i);
     for(unsigned op=0;op<6;op++){unsigned b=op*21;c.value[b]=85;c.value[b+1]=55;c.value[b+2]=40;c.value[b+3]=60;c.value[b+4]=99;c.value[b+5]=75;c.value[b+6]=60;c.value[b+16]=80;c.value[b+18]=1;c.value[b+20]=7;}
@@ -28,7 +31,7 @@ int main(int argc,char** argv) {
     }
     std::array<int16_t,128> scope{};std::array<int16_t,128> parts{};
     for(unsigned i=0;i<128;i++){scope[i]=static_cast<int16_t>(9000*std::sin(i*.18)+2500*std::sin(i*.54));parts[i]=static_cast<int16_t>(7000*std::sin(i*.42));}
-    fmer_ui_state_t s{};s.build=735;s.controls=&c;s.panel=&p;s.pattern=&pattern;s.scope=scope.data();s.part_scopes=parts.data();s.scope_generation=1;
+    fmer_ui_state_t s{};s.build=build;s.controls=&c;s.panel=&p;s.pattern=&pattern;s.scope=scope.data();s.part_scopes=parts.data();s.scope_generation=1;
     s.voice_limit=6;s.battery_valid=1;s.battery_percent=76;s.storage_ready=1;s.storage_valid_slots=128;s.patch_name="FM KEYS";s.candidate_name="FM KEYS";s.user_slot_name="MY INSTRUMENT";s.user_slot_present=1;
     s.performance.queued_pattern=16;s.performance.seq_position=4;s.performance.arp_held=3;
     auto shot=[&](const std::string& name,unsigned family,unsigned page){p.family=family;p.page[family]=page;p.focus_active=0;mock_sync();fmer_ui_reset();settle(s);require_exact_frame(s);image((prefix+name+".ppm").c_str());};
@@ -55,5 +58,5 @@ int main(int argc,char** argv) {
     for(unsigned i=0;i<9;i++)shot("seq-"+std::to_string(i),FMER_PANEL_SEQ,i);
     p.song_layer=1;shot("song-setup",FMER_PANEL_SEQ,8);p.song_layer=0;
     shot("home-4t",FMER_PANEL_HOME,0);p.scope_only=1;shot("scope-4t",FMER_PANEL_HOME,0);
-    std::puts("Production735 renderer captures complete; no hardware access.");return 0;
+    std::printf("Production%u renderer captures complete; no hardware access.\n",build);return 0;
 }

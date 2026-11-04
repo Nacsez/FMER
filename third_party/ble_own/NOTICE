@@ -1,0 +1,74 @@
+Source-only BLE MIDI research integration, 30 October 2026
+
+BLE stack and radio driver: Copyright (C) 2026 Henri David (hdavid),
+Optimist (https://github.com/w0ts/optimist), offered under
+GPL-3.0-only OR MPL-2.0. FMER uses the GPL-3.0-only option.
+Retrieved through charlesvestal/fm1-base at
+d8ff8f41aa511e03d70a7c565c9fa0f1dd18ae2f and hugelton/felucca-bsp
+at 305c372c3ec18f3917744e608998a0d7fd700135. Per-file hashes and
+original URLs are in PROVENANCE.json. Original source headers remain intact.
+
+FMER adaptation to bt/ble/ble_hw_wl82.c: optional BLE_BB_EXTERNAL lets the
+unchanged fixed DMA layout use aligned, zeroed startup-arena storage. It is
+allocated before radio/audio start, never resized/freed, and the default
+upstream static allocation remains available. PROVENANCE.json records both
+the original hash and the modified hash for that storage adaptation.
+
+Additional FMER736 experimental adaptations (30 October 2026): RF startup
+functions/constants are placed in startup-copied RAM; bounded interpreter,
+stack-canary, power/readback and retained-fault diagnostics preserve failure
+evidence. chip/ble_rf_tables.h derives from the unchanged
+chip/ble_rf_tables_v15.h by adding placement/alignment attributes only.
+FMER736r2 moves only the interpreted ble_rf_prog bytes to the ordinary
+startup-copied RAM data region; it is never CPU code. The retained RF integrity
+hash explicitly covers that entire table in addition to executable RAM.
+The peripheral receive margin has a 16-microsecond minimum; only CRC-good packet
+observations refresh supervision (including valid repeated packets). An event
+counter advance without valid RX no longer extends link life. Original FMER
+regressions cover legal intervals/SCA and these failure cases; Optimist issue17
+motivated the investigation but no unlicensed attachment was copied.
+Actual upstream hashes, local hashes and modification descriptions are retained
+per file. These adaptations remain experimental and do not imply support for
+encrypted pairing, multiple simultaneous peers or Bluetooth audio.
+
+FMER736r2 establishment observations (November2026): optional no-op hooks in
+ble_diag.h, ble_ll.c and the two WL82 driver files feed the original bounded
+scalar collector in firmware/fm1/ble_establishment.h. Full upstream diagnostic
+rings remain disabled. The hooks observe connection requests, first anchors,
+first valid reception/events, termination and bounded stop waits; they do not
+retry, change connection policy or issue hardware writes. Per-file original and
+modified hashes and fmer-establishment-observer.patch preserve this change.
+Schema6 adds read-only peripheral publication timestamps and completed audio
+half-counter observations to distinguish preemption from radio timing. Reads
+remain preemptible; no IRQ priority, register ordering or audio callback changes
+are made. Unobserved fields remain explicit rather than reporting zero work.
+Selector11 adds bounded first-find/adoption raw advertising control-block
+snapshots, retained only for the latest accepted connection. These are
+non-atomic DMA observations; no new MMIO/column reads, timing, packet
+admission, interrupt priority or hardware writes are introduced.
+
+
+chip/fm1_cc.h: Copyright (C) 2026 Leo Kuroshita, Hugelton Instruments,
+MPL-2.0. This unchanged file is also distributed under GPL-3.0-only as part
+of the larger FMER work under MPL-2.0 section 3.3; its MPL terms remain
+available. LICENSE-MPL-2.0.txt and LICENSE-GPL-3.0.txt accompany it.
+
+chip/ble_rf_tables_v15.h, its RAM-placement derivative and chip/fm1_rf_cal.h:
+Apache-2.0. Retain the
+JieLi Technology and M-VAVE notices and change descriptions in those files,
+UPSTREAM-BSP-NOTICE, UPSTREAM-LICENSING.md and LICENSES/Apache-2.0.txt.
+These are public radio configuration/calibration source, not a private dump
+or a bundled vendor executable. No vendor binary libraries are included.
+
+No upstream build or installer scripts are executed. Imported tests use
+fake radio registers; host success does not qualify physical radio operation.
+The experimental build flag is disabled by default. One physical BLE link
+is the upstream capacity; a three-unit cloud is not implemented.
+
+FMER736r2 also adds a separate narrow completed-CONNECT_IND fast path: the
+current advertising generation and RXTOG-previous buffer must have real
+hardware-good status, type5/length34 and this device's advertiser address.
+The unchanged full link-layer checks still decide acceptance; ambiguous or
+synthetic packets retain the original settling wait. No anchor, IRQ priority,
+power or clock policy is changed by this shortcut. Physical qualification is
+recorded separately from the source/fake-baseband regressions.

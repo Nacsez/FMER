@@ -41,6 +41,10 @@ extern int32_t sintab[SIN_N_SAMPLES + 1];
 #endif
 
 #ifdef SIN_INLINE
+#if defined(FMER_DEVICE) && !defined(_MSC_VER)
+// RAM sample kernels must not emit an out-of-range direct call back into XIP.
+__attribute__((always_inline))
+#endif
 inline
 int32_t Sin::lookup(int32_t phase) {
   const int SHIFT = 24 - SIN_LG_N_SAMPLES;

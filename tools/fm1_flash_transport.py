@@ -69,6 +69,7 @@ SONG_TARGET_ID,SONG_LOADER_ID="FM-1_730","ota-FM-1_730"
 LINK_TARGET_ID,LINK_LOADER_ID="FM-1_731","ota-FM-1_731"
 REFINEMENT_TARGET_ID,REFINEMENT_LOADER_ID="FM-1_733","ota-FM-1_733"
 POLYPHONY_TARGET_ID="FM-1_735"
+STABILITY_TARGET_ID="FM-1_736"
 NAVIGATION_TARGET_ID="FM-1_734"  # Catalog release only; no legacy ota734 path.
 WORKFLOW_TARGET_ID,WORKFLOW_LOADER_ID="FM-1_727","ota-FM-1_727"
 POLISH_TARGET_ID,POLISH_LOADER_ID="FM-1_726","ota-FM-1_726"
@@ -76,7 +77,7 @@ RELEASE_TARGET_ID,RELEASE_LOADER_ID="FM-1_725","ota-FM-1_725"
 SUPPORTED_TARGET_IDS = (TARGET_ID, NEXT_TARGET_ID, CURRENT_TARGET_ID, BUILD_TARGET_ID, LATEST_TARGET_ID, DEVELOPMENT_TARGET_ID, CANDIDATE_TARGET_ID, INSTRUMENT_TARGET_ID, BANK_TARGET_ID, MIDI_TARGET_ID, WORKSPACE_TARGET_ID, FX_TARGET_ID, OPTIMIZED_FX_TARGET_ID, FINAL_FX_TARGET_ID, SHOWCASE_TARGET_ID, TIMBRE_TARGET_ID, VISUAL_TARGET_ID, REACTIVE_TARGET_ID, WORKSTATION_TARGET_ID, PROJECT_TARGET_ID, PERFORMANCE_TARGET_ID, SYNC_TARGET_ID, CLEANUP_TARGET_ID, PREVIEW_TARGET_ID, RELEASE_TARGET_ID, POLISH_TARGET_ID, WORKFLOW_TARGET_ID, ROUTING_TARGET_ID, DEFAULTS_TARGET_ID, SONG_TARGET_ID, LINK_TARGET_ID, REFINEMENT_TARGET_ID)
 SUPPORTED_LOADER_IDS = (LOADER_ID, NEXT_LOADER_ID, CURRENT_LOADER_ID, BUILD_LOADER_ID, LATEST_LOADER_ID, DEVELOPMENT_LOADER_ID, CANDIDATE_LOADER_ID, INSTRUMENT_LOADER_ID, BANK_LOADER_ID, MIDI_LOADER_ID, WORKSPACE_LOADER_ID, FX_LOADER_ID, OPTIMIZED_FX_LOADER_ID, FINAL_FX_LOADER_ID, SHOWCASE_LOADER_ID, TIMBRE_LOADER_ID, VISUAL_LOADER_ID, REACTIVE_LOADER_ID, WORKSTATION_LOADER_ID, PROJECT_LOADER_ID, PERFORMANCE_LOADER_ID, SYNC_LOADER_ID, CLEANUP_LOADER_ID, PREVIEW_LOADER_ID, RELEASE_LOADER_ID, POLISH_LOADER_ID, WORKFLOW_LOADER_ID, ROUTING_LOADER_ID, DEFAULTS_LOADER_ID, SONG_LOADER_ID, LINK_LOADER_ID, REFINEMENT_LOADER_ID)
 SUPPORTED_LOADER_IDS += ('ota-FM-1_933','ota-FM-1_934','ota-FM-1_935')
-SUPPORTED_TARGET_IDS += (NAVIGATION_TARGET_ID,POLYPHONY_TARGET_ID)
+SUPPORTED_TARGET_IDS += (NAVIGATION_TARGET_ID,POLYPHONY_TARGET_ID,STABILITY_TARGET_ID)
 MAX_PACKAGE = 2 * 1024 * 1024
 MAX_DATA, MAX_REQUESTS, MAX_DUPLICATES = 512, 32768, 16
 PORT_NAME = re.compile(r"^(?:[0-9]+\s*-\s*)?(?:FM[- ]?1(?:\s+Midi)?|ota-FM-1|FMER (?:Test01|Citrine)(?: Update| Midi)?|FMER Update|FMER(?: Midi)?)(?:\s+[0-9]+)?$", re.I)
@@ -197,8 +198,8 @@ def update_identities(package) -> tuple[str, str, str]:
         import release_firmware
         return release_firmware.update_identities(package)
     target = report.get("product")
-    if target in (NAVIGATION_TARGET_ID,POLYPHONY_TARGET_ID):
-        raise UpdateError("FMER734/735 requires its exact catalog-pinned release profile")
+    if target in (NAVIGATION_TARGET_ID,POLYPHONY_TARGET_ID,STABILITY_TARGET_ID):
+        raise UpdateError("FMER734/735/736 requires its exact catalog-pinned release profile")
     if target == TARGET_ID:
         expected = (STOCK_ID, LOADER_ID, TARGET_ID)
     elif target in SUPPORTED_TARGET_IDS[1:]:
@@ -632,6 +633,35 @@ class MidiSession(bridge.IdentitySession):
         self.journal.record("session_closed", errors=failures, lifecycle=self.events, cleanup=cleanup)
         return failures
 
+    def release_post_write_disconnect(self, error):
+        """Release a vanished final-verification endpoint, never a writer.
+
+        A startup port can disappear after returning identity bytes but before
+        WinMM accepts its input buffer again. Those buffered bytes are NOT an
+        identity verification. A new read-only session is allowed only after
+        every resource has an affirmative release result. Keep the original
+        close/error events even when the sole Stop/NODRIVER error is expected.
+        """
+        failures = self.close()
+        cleanup = getattr(self, "cleanup_results", [])
+        failed = [call for call in cleanup if not call["ok"]]
+        released = (
+            isinstance(error, bridge.WinMMError) and error.operation == "midiInAddBuffer" and error.result == 6 and
+            self.completed_stage is None and not self.input and not self.output and self.out_buffer is None and
+            len(self.buffers) == 4 and
+            all(sum(call["operation"] == name and call["ok"] for call in cleanup) == count
+                for name, count in (("midiInReset", 1), ("midiInUnprepareHeader", 4),
+                                    ("midiInClose", 1), ("midiOutClose", 1))) and
+            (not failed or (len(failed) == 1 and failed[0]["operation"] == "midiInStop" and failed[0]["result"] == 6))
+        )
+        if released and self in bridge._unreleased_sessions:
+            bridge._unreleased_sessions.remove(self)
+        self.journal.record("post_write_verification_disconnect", error=str(error),
+                            image_written=True, startup_verified=False,
+                            all_driver_resources_released=bool(released),
+                            original_cleanup_errors=failures, cleanup=cleanup)
+        return bool(released)
+
 
 def serve(session, package, stage_number, journal):
     stage = PullStage(package, stage_number, time.monotonic())
@@ -652,13 +682,30 @@ def serve(session, package, stage_number, journal):
                    served_bytes=stage.served_bytes, covered_required_bytes=stage.covered)
 
 
+def _physical_pair(selected):
+    """A reconnect token is a verified physical pair, never a Windows index."""
+    identities = []
+    for row in selected:
+        digest, paths = row.get("interface_sha256"), row.get("location_paths")
+        if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or
+                not isinstance(paths, list) or not paths or
+                any(not isinstance(path, str) or not path for path in paths)):
+            return None
+        identities.append((digest, tuple(sorted(set(paths)))))
+    return identities[0] if len(identities) == 2 and identities[0] == identities[1] else None
+
+
 def find_session(api, expected: str, journal, *, wait: float, transitional: str | None = None,
-                 retry_identity_timeout: bool = False):
+                 retry_identity_timeout: bool = False, retry_post_write_disconnect: bool = False):
     deadline = time.monotonic() + wait
     last_snapshot = None
     identity_timeouts = 0
     last_identity = None
+    disconnect_reopens = 0
+    reconnect_pair = None
     while True:
+        if reconnect_pair is not None and time.monotonic() >= deadline:
+            raise UpdateError("Final-verification USB reconnect deadline reached; no firmware transfer was repeated")
         endpoints = api.enumerate()
         visible = {d: [{"id": r["id"], "name": r["name"]} for r in endpoints[d]]
                    for d in ("inputs", "outputs")}
@@ -674,6 +721,15 @@ def find_session(api, expected: str, journal, *, wait: float, transitional: str 
             raise UpdateError("Multiple candidate instruments; refusing ambiguous updater connection")
         if counts == [1, 1]:
             selected = select_pair(endpoints)
+            if retry_post_write_disconnect and _physical_pair(selected) is None:
+                # Ordinary final verification still works without metadata;
+                # only the new reconnect path requires physical proof. The
+                # annotated selection also enables opened-handle revalidation.
+                import unit_endpoints
+                selected = select_pair(unit_endpoints.annotate(api, endpoints))
+            physical_pair = _physical_pair(selected)
+            if reconnect_pair is not None and physical_pair != reconnect_pair:
+                raise UpdateError("Final-verification USB target changed; refusing to reopen another instrument")
             session = MidiSession(api, selected, journal)
             try:
                 session.__enter__()
@@ -695,6 +751,25 @@ def find_session(api, expected: str, journal, *, wait: float, transitional: str 
                     raise UpdateError("Identity timeout cleanup failed; refusing retry")
                 if not retry_identity_timeout:
                     raise
+                session = None
+            except bridge.WinMMError as error:
+                if not (retry_post_write_disconnect and error.operation == "midiInAddBuffer" and error.result == 6):
+                    session.close()
+                    raise
+                released = session.release_post_write_disconnect(error)
+                if not released:
+                    raise UpdateError("Final-verification MIDI resources were not fully released; refusing to reopen") from error
+                if physical_pair is None:
+                    raise UpdateError("Final-verification USB identity is unavailable; refusing to reopen an unverified instrument") from error
+                if disconnect_reopens >= 3 or time.monotonic() >= deadline:
+                    raise UpdateError("Final-verification USB reconnect limit reached; no firmware transfer was repeated") from error
+                reconnect_pair = physical_pair
+                disconnect_reopens += 1
+                journal.record("post_write_verification_reopen", image_written=True, startup_verified=False,
+                               attempt=disconnect_reopens, maximum_reopens=3,
+                               remaining_seconds=max(0, deadline-time.monotonic()),
+                               interface_sha256=physical_pair[0], location_paths=list(physical_pair[1]),
+                               allowed_messages="identity_query_only", firmware_transfer_repeated=False)
                 session = None
             except BaseException:
                 session.close()
@@ -718,6 +793,24 @@ def require_write_qualification(package):
     update_identities(package)
     if package.report.get("runtime_preflight_qualified") is not True:
         raise UpdateError("Firmware-origin handoff evidence is unqualified; no device access permitted")
+
+
+def require_source_layout_before_staging(identity, journal):
+    """Known incompatible source layouts must fail before the updater is sent.
+
+    Loader935's later application admission cannot undo stage-one bookkeeping:
+    its old0xE7F00 record lies inside V16's SEQ64 storage. Target-file recognition
+    and a successful identity handshake do not qualify source migration.
+    """
+    if identity == 'FM-1_016':
+        journal.record('source_layout_migration_required', identity=identity,
+                       source_layout='original-v16', updater_staged=False,
+                       firmware_data_sent=False,
+                       reason='V16 sequence storage overlaps the current updater record')
+        raise UpdateError(
+            'This FM-1 is running Original V16, which uses a different storage layout. '
+            'It needs a V16 migration installer that preserves that layout; this route is not ready yet. '
+            'No updater or firmware data was sent. You can still use V16 Bank Export to save instruments as DX7 files.')
 
 
 def require_loader_ready(status: dict, package: QualifiedPackage, *, resume: bool):
@@ -783,6 +876,8 @@ def perform_update(api, package: QualifiedPackage, journal, *, resume: bool = Fa
         journal.record('update_phase',phase='Connecting to instrument' if stage==1 else 'Waiting for updater',stage=stage)
         session = find_session(api, expected, journal, wait=wait, transitional=transitional,retry_identity_timeout=True)
         try:
+            if stage == 1:
+                require_source_layout_before_staging(session.verified_identity, journal)
             if stage==1 and package.report.get('compatible_layout') and session.verified_identity==loader:
                 resume=True
                 journal.record('update_phase',phase='Resuming firmware transfer',stage=2)
@@ -798,14 +893,24 @@ def perform_update(api, package: QualifiedPackage, journal, *, resume: bool = Fa
             failures = session.close()
             if failures:
                 raise UpdateError("MIDI cleanup failed; retained driver buffers, refusing next stage")
-    journal.record("update_phase",phase="Restarting and verifying firmware",stage=3)
-    session = find_session(api, target, journal, wait=45.0, transitional=loader,retry_identity_timeout=True)
+    journal.record("update_phase",phase="Restarting and verifying firmware",stage=3,
+                   image_written=True, startup_verified=False)
     try:
-        journal.record("post_reboot_identity_verified", identity=target,
-                       limits="Identity only; audio/panel/storage/recovery require separate checks")
-    finally:
-        if session.close():
-            raise UpdateError("Post-verify MIDI cleanup failed")
+        session = find_session(api, target, journal, wait=45.0, transitional=loader,
+                               retry_identity_timeout=True, retry_post_write_disconnect=True)
+        try:
+            journal.record("post_reboot_identity_verified", identity=target,
+                           limits="Identity only; audio/panel/storage/recovery require separate checks")
+        finally:
+            if session.close():
+                raise UpdateError("Post-verify MIDI cleanup failed")
+    except Exception as error:
+        journal.record("post_write_verification_failed", image_written=True, startup_verified=False,
+                       error=f"{type(error).__name__}: {error}", firmware_transfer_repeated=False)
+        raise UpdateError(
+            "The firmware transfer finished, but its startup could not be confirmed over USB. "
+            "No firmware transfer was repeated. Keep the unit powered on, reconnect its USB cable "
+            "and inspect it in Companion before attempting another install. Details: " + str(error)) from error
 
 
 def perform_loader_probe(api, package: QualifiedPackage, journal, *, duration: float = 190.0, metadata_only: bool = False):

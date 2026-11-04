@@ -50,6 +50,39 @@ static std::vector<int32_t> audio(uint32_t frames, uint32_t chunk = 128) {
 static fmer_activity_state_t activity() { fmer_activity_state_t s{}; fmer_dsp_get_activity(&s); return s; }
 static bool note_in(const uint32_t* words, uint32_t note) { return (words[note/32] & (uint32_t{1}<<(note%32))) != 0; }
 static fmer_native_state_t native_snapshot() { fmer_native_state_t s{};fmer_dsp_get_native(&s);return s; }
+static void master_gain_continuity() {
+    fmer_dsp_panic();const auto saved=native_snapshot();auto p=saved;
+    p.controls.value[FMER_SEQ_MODE]=0;p.controls.value[FMER_ENGINE]=1;
+    p.controls.value[FMER_VA_WAVE]=0;p.controls.value[FMER_ATTACK]=0;
+    p.controls.value[FMER_DECAY]=0;p.controls.value[FMER_SUSTAIN]=100;
+    p.controls.value[FMER_LFO_ENABLE]=0;p.controls.value[FMER_CUTOFF]=20000;
+    p.controls.value[FMER_VA_CUTOFF]=18000;p.controls.value[FMER_RESONANCE]=0;
+    for(auto field:{FMER_DRIVE,FMER_CHORUS,FMER_REVERB,FMER_DELAY,FMER_PHASER})p.controls.value[field]=0;
+    require(fmer_dsp_set_native(&p,fmer_dsp_state_generation()),"master gain fixture accepted");
+    std::array<int32_t,256> block{};
+    const auto run=[&](unsigned chunk,bool modulate) {
+        fmer_dsp_panic();
+        fmer_dsp_render(block.data(),128,1024);fmer_dsp_render(block.data(),128,1024);
+        fmer_dsp_midi(0x90,45,127,3);
+        std::vector<int32_t> result(2048*2);
+        for(unsigned at=0;at<2048;) {
+            const unsigned next=at<768?768:at<1280?1280:2048;
+            const unsigned count=std::min(chunk,next-at);
+            const unsigned gain=modulate&&at>=768&&at<1280?0:1024;
+            fmer_dsp_render(result.data()+2*at,count,gain);at+=count;
+        }
+        return result;
+    };
+    const auto original=run(128,false),whole=run(128,true),split=run(1,true);
+    require(whole==split,"master gain slew is sample-counted across callbacks");
+    require(std::abs(whole[768*2]-original[768*2])<=std::abs(original[768*2])/200+2,
+            "master mute removes at most one ramp step at its first sample");
+    require(std::all_of(whole.begin()+1024*2,whole.begin()+1280*2,[](int32_t x){return x==0;}),
+            "zero master settles to exact silence within 256 samples");
+    require(std::equal(whole.begin()+1536*2,whole.end(),original.begin()+1536*2),
+            "full master settles to exact original waveform without changing synth state");
+    require(fmer_dsp_set_native(&saved,fmer_dsp_state_generation()),"master gain fixture restores native state");fmer_dsp_panic();
+}
 static bool native_values_equal(const fmer_native_state_t& a,const fmer_native_state_t& b) {
     return !std::memcmp(&a.controls,&b.controls,sizeof a.controls) && !std::memcmp(a.vced,b.vced,155) &&
         !std::memcmp(a.pitch,b.pitch,64) && !std::memcmp(a.velocity,b.velocity,64) &&
@@ -345,7 +378,12 @@ static void pattern_snapshots(const fmer_controls_t& defaults) {
     static_assert(sizeof(fmer_pattern_state_t) == 716, "bounded C pattern snapshot with four track cursors and count-in phase");
     set(FMER_RECORD_MODE,0);
     fmer_pattern_state_t initial{}, view{};
+    std::memset(&initial,0xa5,sizeof initial);
     fmer_dsp_get_pattern(&initial);
+    std::memset(&view,0x5a,sizeof view);
+    fmer_dsp_get_pattern(&view);
+    require(std::memcmp(&initial,&view,sizeof initial)==0,
+            "all snapshot bytes, including padding, ignore prior destination contents");
     require(initial.revision != 0 && initial.length == 16, "initial pattern has a valid revision and length");
     const uint8_t melody[] = {60,67,64,67,62,69,65,67};
     for (uint32_t i=0; i<FMER_PATTERN_STEPS; ++i) {
@@ -414,6 +452,23 @@ static void pattern_snapshots(const fmer_controls_t& defaults) {
     require(view.length==initial.length && !std::memcmp(view.pitch,initial.pitch,64) &&
             !std::memcmp(view.velocity,initial.velocity,64) && !std::memcmp(view.gate,initial.gate,64),
             "stored musical pattern restored exactly");
+    // Public view must agree with retained data for every bank, including hidden
+    // trailing steps, regardless of the previous destination or selected bank.
+    fmer_native_state_t catalog{};fmer_dsp_get_native(&catalog);
+    for(unsigned bank=0;bank<16;bank++) {
+        set(FMER_SEQ_PATTERN,bank);
+        std::memset(&view,0xa5^bank,sizeof view);fmer_dsp_get_pattern(&view);
+        const auto* pitch=bank?catalog.patterns[bank-1].pitch:catalog.pitch;
+        const auto* velocity=bank?catalog.patterns[bank-1].velocity:catalog.velocity;
+        const auto* gate=bank?catalog.patterns[bank-1].gate:catalog.gate;
+        const auto length=bank?catalog.patterns[bank-1].length:catalog.length;
+        require(view.selected_pattern==bank && view.length==length &&
+                !std::memcmp(view.pitch,pitch,64) && !std::memcmp(view.velocity,velocity,64) &&
+                !std::memcmp(view.gate,gate,64),"selected bank snapshot agrees with complete retained pattern");
+        fmer_pattern_state_t repeat;std::memset(&repeat,0x5a,sizeof repeat);fmer_dsp_get_pattern(&repeat);
+        require(!std::memcmp(&view,&repeat,sizeof view),"repeated bank snapshot preserves all bytes and revision");
+    }
+    require(fmer_dsp_apply_controls(&defaults),"restore selection after snapshot coverage");
     // A UI reader may sample every block. It must never alter event/audio output.
     fmer_dsp_panic(); fmer_dsp_transport(FMER_TRANSPORT_PLAY);
     const auto untouched=audio(2048);
@@ -606,8 +661,12 @@ static void banked_midi() {
 }
 int main() {
     try {
-        fmer_pattern_state_t unavailable{};
+        fmer_pattern_state_t unavailable;
+        std::memset(&unavailable,0xa5,sizeof unavailable);
         fmer_dsp_get_pattern(&unavailable);
+        const auto* empty_bytes=reinterpret_cast<const unsigned char*>(&unavailable);
+        require(std::all_of(empty_bytes,empty_bytes+sizeof unavailable,[](unsigned char v){return v==0;}),
+                "uninitialized pattern snapshot clears every poisoned destination byte");
         fmer_activity_state_t no_activity{};
         std::fill_n(no_activity.active_notes,4,UINT32_MAX);
         fmer_dsp_get_activity(&no_activity);
@@ -693,10 +752,13 @@ int main() {
         const auto open=measure_filter(20000), closed=measure_filter(20);
         require(open>0 && closed<open/5,"master cutoff audibly affects the actual signal");
         fmer_dsp_render(stereo.data(),128,0);
+        fmer_dsp_render(stereo.data(),128,0);
+        fmer_dsp_render(stereo.data(),128,0);
         require(std::all_of(stereo.begin(),stereo.begin()+256,[](int32_t x){return x==0;}),"zero master gain is silent");
         stereo[0]=91; fmer_dsp_render(stereo.data(),129,1024);
         require(stereo[0]==91,"oversized render rejected");
         performance_controls(defaults);
+        master_gain_continuity();
         activity_snapshots(defaults);
         native_state_roundtrip();factory_and_external_midi();banked_midi();sixteen_pattern_queue_chain_and_native();
         std::cout << "Board DSP boundary: FM/VA, patch rejection, gain, panic and buffer bounds passed\n";

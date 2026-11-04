@@ -13,7 +13,7 @@ procedure. `.gitignore` does not remove previously tracked material or history.
 
 ## Prepared source export
 
-Run `python tools/prepare_public_source.py --out "FMER Public Source 734"` with a
+Run `python tools/prepare_public_source.py --out "FMER Public Source 736" --firmware 736` with a
 new output directory. The tool reuses the Companion corresponding-source allowlist,
 adds public README/AGENTS and issue metadata, then writes a file-hash manifest and
 ZIP. It never initializes git or contacts a remote. Its output is for review until
@@ -55,8 +55,12 @@ work; supply the compiler and headers through documented command-line paths.
 ## Once publication is authorized
 
 1. Regenerate the reviewed source tree from the approved local milestone.
-2. Initialize a **new** repository in that export, commit the reviewed content,
-   and set its remote to the owner-supplied URL. Do not inherit private history.
+2. Update the existing `FMER GitHub/` source-only checkout from that reviewed
+   export, preserving its public history and `.git` directory. Remove only
+   previously tracked files deliberately absent from the allowlist; preserve
+   unrelated untracked files and stop on collisions. Review the resulting diff
+   before committing. The separate initial repository was created in October;
+   do not reinitialize it, push private history or force-update public refs.
 3. Configure the feedback destination in documentation and Companion only when
    the actual public URL exists. Test the resulting links.
 4. Publish the source commit plus the exact qualified firmware and portable ZIP
@@ -70,7 +74,8 @@ maintainer owns the final Publish action. Never enable automated publication.
 
 ## Keeping release files current
 
-`tools/stage_github_release.py` creates a fresh local asset set. It verifies that
+For736, `tools/stage_release_736.py` creates a fresh local asset set; the older
+`tools/stage_github_release.py` remains for historical734 packages. Staging verifies that
 the standalone firmware exactly matches the firmware inside Companion and its
 catalog, checks the portable manifest, and requires passing deployment evidence
 for that exact Companion ZIP. It packages original media and corresponding source,
@@ -93,7 +98,7 @@ Companion, installation, firmware navigation, sounds, effects, arp, sequencer,
 voice modes, MIDI and other observations. Categories are optional. Outside PRs
 require prior approval, without limiting the legal rights granted by GPLv3.
 
-Bluetooth is the first feature investigation after release and primary feedback.
-Its transport scaffolding is not a released radio implementation. Reopen it with
-full runtime linking, memory reuse, loaded audio/latency, recovery and three-unit
-group evidence before advertising wireless capability.
+Build736 adds one-peer Bluetooth MIDI, subject to the exact release qualification
+record. Bluetooth audio, three-or-more-unit groups, universal PC compatibility,
+precise musical-jitter and battery-runtime claims remain outside that scope.
+Keep successful two-unit tests distinct from those unqualified capabilities.

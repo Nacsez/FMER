@@ -61,6 +61,14 @@ EXTRA = [
     ('glo-7', 'Panel shortcuts', 'GLO / SHORTCUTS'), ('glo-8', 'System information', 'GLO / INFO'),
     ('glo-9', 'Scoped reset actions', 'GLO / RESET-CLEAR'), ('seq-3', 'Playing mode', 'SEQ / PLAY MODE'),
 ]
+BLUETOOTH = [
+    ('bluetooth-off', 'Bluetooth MIDI', 'GLO / BLUETOOTH MIDI'),
+    ('bluetooth-discoverable', 'Make this unit available', 'K1 DISCOVERABLE / SEL'),
+    ('bluetooth-found', 'Choose the other unit', 'K2 OR ALGORITHM / SEL'),
+    ('bluetooth-ready', 'Connected: finding unit', 'MIDI READY / CLOCK + SEND'),
+    ('bluetooth-ready-peripheral', 'Connected: available unit', 'MIDI READY / CLOCK + SEND'),
+    ('bluetooth-unavailable', 'Build without Bluetooth', 'RADIO-DISABLED BUILD ONLY'),
+]
 
 
 def sha(path):
@@ -85,41 +93,52 @@ def card(entry, x, y, size, images):
             text(x, y+size+32, title, 26), text(x, y+size+61, route, 20, GREEN)]
 
 
-def finish(parts, height, width):
+def finish(parts, height, width, version, edition='development'):
+    label = f'Build {version}' if edition == 'release' else f'{version} development preview'
     parts += [f'<path d="M48 {height-68}H{width-48}" stroke="#4b4e5a"/>',
-              text(48, height-30, '735 development preview / actual renderer / illustrative state', 22, MUTED), '</g></svg>']
+              text(48, height-30, f'{label} / actual renderer / illustrative state', 22, MUTED), '</g></svg>']
     return ''.join(parts)
 
 
-def build(captures, out, chrome):
+def build(captures, out, chrome, version=736, *, edition='development', bluetooth=None, all_screens=False):
+    if not 734 <= version <= 999: raise ValueError("Expected FMER build734..999")
+    if edition not in ('development', 'release'): raise ValueError('Unknown atlas edition')
     out = out.resolve(); out.mkdir(parents=True, exist_ok=False)
-    entries = [e for _, group in GROUPS for e in group] + EXTRA
-    assert len(entries) == len({e[0] for e in entries}) == 56
+    groups = list(GROUPS)
+    if all_screens:
+        groups += [('Sound design details', EXTRA[:7]), ('Connections & settings', EXTRA[7:])]
+    if bluetooth is not None: groups += [('Bluetooth MIDI', BLUETOOTH)]
+    entries = [e for _, group in GROUPS for e in group] + EXTRA + (BLUETOOTH if bluetooth is not None else [])
+    assert len(entries) == len({e[0] for e in entries}) == 56+(6 if bluetooth is not None else 0)
     available = {p.stem.removeprefix('guide-') for p in captures.glob('guide-*.ppm')}
-    assert available == {e[0] for e in entries}, (available.symmetric_difference(e[0] for e in entries))
+    expected = {e[0] for e in entries if not e[0].startswith('bluetooth-')}
+    assert available == expected, available.symmetric_difference(expected)
     (out/'Screens').mkdir(); images = {}
     for name, _, _ in entries:
-        source = captures/f'guide-{name}.ppm'
+        source = bluetooth/f'panel-{name}.ppm' if name.startswith('bluetooth-') else captures/f'guide-{name}.ppm'
         assert source.read_bytes().split(b'\n', 3)[1] == b'240 240'
         images[name] = png(source.read_bytes())
         (out/'Screens'/f'{name}.png').write_bytes(images[name])
     # Integer 2x LCD pixels in the poster and social cards, without retouching.
-    width, height = 3600, 4000
+    width, height = 3600, 280+len(groups)*620
     parts = shell('Screen atlas', 'FM + Virtual Analog / six voices / four tracks / hands-on sound design', width, height)
-    for row, (title, group) in enumerate(GROUPS):
+    for row, (title, group) in enumerate(groups):
         top = 192 + row*620
         parts.append(text(48, top, f'{row+1:02d} / {title.upper()}', 28, PINK))
         for col, entry in enumerate(group):
             parts += card(entry, 48+col*504, top+22, 480, images)
-    sheets = [('FMER 735 Screen Sheet', finish(parts, height, width), width, height)]
-    # Four-screen 4:5 cards keep text readable in a feed. Full atlas has 42 views.
+    overview_views = sum(len(group) for _,group in groups)
+    sheets = [(f'FMER {version} Screen Sheet', finish(parts, height, width, version, edition), width, height)]
+    # Four-screen 4:5 cards keep text readable in a feed. Overview content follows the selected groups.
     picks = [(1, 2, 3, 4), (0, 1, 4, 5), (3, 4, 5, 6), (0, 3, 5, 6), (0, 1, 5, 6), (0, 3, 5, 6)]
-    for index, ((title, group), selected) in enumerate(zip(GROUPS, picks), 1):
-        parts = shell(title, '735 / FM-1 firmware / development preview', 1080, 1350)
+    for index, (title, group) in enumerate(groups, 1):
+        selected = picks[index-1] if index <= len(picks) else (0,1,2,3)
+        label = f'Build {version} / FM-1 firmware' if edition == 'release' else f'{version} / FM-1 firmware / development preview'
+        parts = shell(title, label, 1080, 1350)
         for n, pick in enumerate(selected):
             parts += card(group[pick], 48+(n%2)*504, 172+(n//2)*552, 480, images)
         # Social captions occupy less vertical space than poster captions.
-        svg = finish(parts, 1350, 1080)
+        svg = finish(parts, 1350, 1080, version, edition)
         sheets.append((f'{index:02d} {title.replace("&", "and")}', svg, 1080, 1350))
     errors = []; layout = []
     with sync_playwright() as pw:
@@ -137,18 +156,19 @@ def build(captures, out, chrome):
             layout.extend({'sheet': name, 'text': t} for t in overflow)
             page.locator('svg').screenshot(path=str(out/(name+'.png')))
         printfile = out/'print.html'
-        printfile.write_text('<!doctype html><meta charset="utf-8"><style>@page{size:A3 portrait;margin:8mm}body{margin:0}img{width:100%}</style><img src="FMER 735 Screen Sheet.svg">', encoding='utf8')
+        printfile.write_text(('<!doctype html><meta charset="utf-8"><style>@page{size:A3 portrait;margin:8mm}body{margin:0;text-align:center}img{height:400mm;max-width:100%;object-fit:contain}</style><img src="FMER BUILD Screen Sheet.svg">').replace("BUILD",str(version)), encoding='utf8')
         page.goto(printfile.as_uri()); page.wait_for_function('Array.from(document.images).every(i=>i.complete && i.naturalWidth>0)')
-        page.pdf(path=str(out/'FMER 735 Screen Sheet.pdf'), prefer_css_page_size=True, print_background=True)
+        page.pdf(path=str(out/f'FMER {version} Screen Sheet.pdf'), prefer_css_page_size=True, print_background=True)
         printfile.unlink(); browser.close()
     assert not errors and not layout, (errors, layout)
+    label = f'Build {version}' if edition == 'release' else f'Build {version} development preview'
     cards = ''.join(f'<article><a href="Screens/{E(n)}.png"><img src="Screens/{E(n)}.png" alt="{E(t)}"></a><h2>{E(t)}</h2><p>{E(r)}</p></article>' for n,t,r in entries)
-    (out/'START HERE.html').write_text('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FMER735 screen atlas</title><style>body{background:#070709;color:#f5f7fa;font:18px/1.5 system-ui;margin:32px}h1,a{color:#76ff53}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:24px}img{width:240px;image-rendering:pixelated}h2{font-size:20px}article{padding:16px;border:1px solid #4b4e5a}p{color:#b6bbc6}</style><h1>FMER / Screen atlas</h1><p>Build735 development preview. These56 views use the production240×240 renderer with illustrative state. No screens were painted or redesigned for the poster. Navigation labels identify the section and named page; repeated presses depend on the current page and playing mode.</p><p><a href="FMER 735 Screen Sheet.png">42-screen overview</a> · <a href="FMER 735 Screen Sheet.pdf">A3 PDF</a></p><main>'+cards+'</main></html>', encoding='utf8')
-    (out/'README.txt').write_text('FMER735 screen sheets — local development preview\n\nOpen START HERE.html for all56 exact240x240 captures. The poster contains42 representative views. Six1080x1350 PNG/SVG cards provide smaller social posts. The PDF is A3; poster text will be small on ordinary office paper. SVG files embed all images and work offline. Captures use illustrative musical state, not hardware photographs. Numeric settings are examples, not prescribed defaults. Group rows are thematic, not the panel page order. No Bluetooth capability is represented. Refresh captures and verify navigation before the next release.\n\nRebuild using tools/feature_capture.cpp and tools/build_screen_sheet.py. GPL-3.0-only; see LICENSE. No third-party reference image is redistributed.\n', encoding='utf8')
+    (out/'START HERE.html').write_text(('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FMER BUILD screen atlas</title><style>body{background:#070709;color:#f5f7fa;font:18px/1.5 system-ui;margin:32px}h1,a{color:#76ff53}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:24px}img{width:240px;image-rendering:pixelated}h2{font-size:20px}article{padding:16px;border:1px solid #4b4e5a}p{color:#b6bbc6}</style><h1>FMER / Screen atlas</h1><p>ATLAS_LABEL. These VIEW_COUNT views use the production 240×240 renderer with illustrative state. No screens were painted or redesigned for the poster. Navigation labels identify the section and named page; repeated presses depend on the current page and playing mode.</p><p><a href="FMER BUILD Screen Sheet.png">OVERVIEW_COUNT-screen overview</a> · <a href="FMER BUILD Screen Sheet.pdf">A3 PDF</a></p><main>'+cards+'</main></html>').replace('BUILD',str(version)).replace('ATLAS_LABEL',label).replace('OVERVIEW_COUNT',str(overview_views)).replace('VIEW_COUNT',str(len(entries))), encoding='utf8')
+    (out/'README.txt').write_text(f'FMER {version} screen sheets\n\nOpen START HERE.html for all {len(entries)} exact 240x240 captures. The poster contains {overview_views} views. {len(groups)} PNG/SVG cards provide smaller social posts. The PDF is A3; poster text will be small on ordinary office paper. SVG files embed all images and work offline. Captures use illustrative musical state, not hardware photographs. Numeric settings are examples, not prescribed defaults. Group rows are thematic, not the panel page order. Bluetooth screens describe MIDI, not audio, and label the radio-disabled build explicitly.\n\nRebuild using tools/feature_capture.cpp, tests/fm1_ui_tests.cpp and tools/build_screen_sheet.py. GPL-3.0-only; see LICENSE. No third-party reference image is redistributed.\n', encoding='utf8')
     shutil.copy2(ROOT/'LICENSE', out/'LICENSE')
-    manifest = dict(build=735, channel='local-development', views=len(entries), overview_views=42,
+    manifest = dict(build=version, edition=edition, channel='release-preparation' if edition=='release' else 'local-development', views=len(entries), overview_views=overview_views, bluetooth_views=6 if bluetooth is not None else 0,
                     screenshots='production renderer with illustrative state', browser_errors=errors, overflow=layout,
-                    sources={p:sha(ROOT/p) for p in ['firmware/fm1/ui.h','firmware/fm1/panel_model.h','tools/feature_capture.cpp','tools/build_screen_sheet.py']},
+                    sources={p:sha(ROOT/p) for p in ['firmware/fm1/ui.h','firmware/fm1/panel_model.h','tools/feature_capture.cpp','tools/build_screen_sheet.py']+(['tests/fm1_ui_tests.cpp'] if bluetooth is not None else [])},
                     files={p.relative_to(out).as_posix():sha(p) for p in sorted(out.rglob('*')) if p.is_file()})
     (out/'manifest.json').write_text(json.dumps(manifest, indent=2)+'\n', encoding='utf8')
     with zipfile.ZipFile(out.with_suffix('.zip'), 'w', zipfile.ZIP_DEFLATED) as z:
@@ -162,4 +182,8 @@ if __name__ == '__main__':
     parser.add_argument('--captures', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--chrome', default='C:/Program Files/Google/Chrome/Application/chrome.exe')
-    args = parser.parse_args(); build(args.captures, args.out, args.chrome)
+    parser.add_argument('--build', type=int, default=736)
+    parser.add_argument('--edition', choices=('development','release'), default='development')
+    parser.add_argument('--bluetooth', type=Path, help='Directory containing exact panel-bluetooth-*.ppm captures')
+    parser.add_argument('--all-screens', action='store_true', help='Put all captured views in the overview, not only selected views')
+    args = parser.parse_args(); build(args.captures, args.out, args.chrome, args.build, edition=args.edition, bluetooth=args.bluetooth, all_screens=args.all_screens)

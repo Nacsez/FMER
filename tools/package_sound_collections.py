@@ -18,8 +18,9 @@ def validate_rendered(source, manifest, analysis):
     """Require the measured set and actual media, not just an empty failure list."""
     patches=manifest.get('patches',[]);results=analysis.get('results',[])
     ids=[p['id'] for p in patches];result_ids=[r['id'] for r in results]
-    if len(ids)!=192 or len(set(ids))!=192 or len(result_ids)!=192 or set(result_ids)!=set(ids):
-        raise ValueError('Complete192-instrument render coverage required')
+    expected=224 if manifest.get('version')=='FMER Expressions 3' else 192
+    if len(ids)!=expected or len(set(ids))!=expected or len(result_ids)!=expected or set(result_ids)!=set(ids):
+        raise ValueError(f'Complete {expected}-instrument render coverage required')
     lookup={r['id']:r for r in results};media=set()
     for patch in patches:
         result=lookup[patch['id']]
@@ -31,11 +32,11 @@ def validate_rendered(source, manifest, analysis):
         for clip,slug in zip(patch['clips'],('performance','soft','dry')):
             path=(source/clip['path']).resolve()
             if not path.is_relative_to(source) or path.suffix!='.wav' or path in media or not path.is_file():
-                raise ValueError('Expected576 distinct local WAV auditions')
+                raise ValueError(f'Expected {expected*3} distinct local WAV auditions')
             if sha(path)!=measured[slug]['sha256']:
                 raise ValueError('Audition WAV differs from its measured SHA256')
             media.add(path)
-    if len(media)!=576:raise ValueError('Incomplete audition media')
+    if len(media)!=expected*3:raise ValueError('Incomplete audition media')
 
 
 def package(source, destination):
@@ -52,7 +53,7 @@ def package(source, destination):
     (destination/'source').mkdir(exist_ok=True)
     shutil.copyfile(ROOT/'NOTICE',destination/'NOTICE.txt')
     shutil.copyfile(ROOT/'third_party/msfa/COPYING',destination/'MSFA-LICENSE.txt')
-    for name in ('sound_collections.py','sound_collection_fm.py','sound_collection_va.py','sound_collection_review.py','package_sound_collections.py'):
+    for name in ('sound_collections.py','sound_collection_fm.py','sound_collection_va.py','sound_collection_revision2.py','sound_collection_revision3.py','sound_collection_selection.json','sound_collection_review.py','package_sound_collections.py'):
         shutil.copyfile(ROOT/'tools'/name,destination/'source'/name)
     guide=(ROOT/'docs/SOUND_COLLECTIONS_2026-10-22.md').read_text(encoding='utf8')
     guide=guide.replace('research/V16_PATCH_LICENSE_REVIEW.md','V16-PATCH-LICENSE.md').replace('../evidence/sound-collections-20261022.json','analysis.json')
@@ -72,14 +73,13 @@ def package(source, destination):
         writer=csv.writer(handle);writer.writerow(['ID','Device name','Title','Engine','Group','Category','Family','Loadout slots (1-based)','Audition MIDI note','Description','Technique'])
         for p in manifest['patches']:
             writer.writerow([p['id'],p['name'],p['title'],p['engine'],p['group'],p['category'],p['family'],', '.join(membership[p['id']]),p['audition_note'],p['description'],p['technique']])
-    (destination/'READ ME FIRST.txt').write_text('''FMER EXPRESSIONS 1 - INSTRUMENT REVIEW
+    (destination/'READ ME FIRST.txt').write_text(f'''{manifest['version'].upper()} - INSTRUMENT REVIEW
 
 Open index.html. No installation, internet, Python or device needed.
-Keep this entire folder together. The audio folder contains all576 auditions.
+Keep this entire folder together. The audio folder contains all {len(manifest['patches'])*3} auditions.
 
-192 original sounds:128 FM +64 VA. Four64-slot collections:
-A Spectrum (balanced proposed default), B Rhythm (drums/bass),
-C Voltage (leads/arp/keys), D Atmosphere (pads/textures/expressive winds).
+{len(manifest['patches'])} original sounds. Each collection contains 64 instruments:
+{chr(10).join(c['id']+' / '+c['title'] for c in manifest['collections'])}
 
 Mark Keep/Rework/Pass, favorite sounds, and write notes. Open Review loadout
 slots to change any collection. Export review saves those choices to JSON.
@@ -87,24 +87,24 @@ Browser storage is convenient; exported JSON is the portable copy to keep.
 Editing the review does not change existing bank downloads until rebuilt.
 
 IMPORT INTO COMPANION
-Library > Import file: choose All192 catalog or a Collection catalog under
+Library > Import file: choose the complete catalog or a Collection catalog under
 libraries. Existing catalog items remain. Import is one Undo action. The limit
 is512 items including Trash. Do not import all overlapping files needlessly.
 Use Send selected to unit and review the slot destinations before confirming.
 Projects refer to instrument slots: replacing a slot changes their sound.
 
 The .fmer-banks.json files are optional PC-bank backups. Restoring one REPLACES
-BOTH PC DEFAULT and PC USER banks with copies of that64-sound collection.
+BOTH PC banks with copies of that 64-sound collection.
 Back up PC banks first. No unit is written automatically. Use existing reviewed
 Companion bank deployment separately. Do not treat these as unit backups.
 
-The four .syx files contain128 FM voices only. They omit VA, effects, FMER LFO
+The .syx files contain FM voices only. They omit VA, effects, FMER LFO
 enable state and project/performance settings. Native catalogs retain the full
 sound. All4T tracks still share one FX chain; there is no independent per-track
-reverb. The existing four-voice and64+64 onboard bank limits are unchanged.
+reverb. Playback capacity depends on firmware; each onboard bank has 64 slots.
 
-A is a proposed next-release default, not a replacement of the published
-firmware's Reset to FMER Default bank. Current published release is untouched.
+A is the balanced selection. This review does not replace any installed
+firmware's compiled reset bank or change the published release.
 This library has host/format/browser validation. Owner musical listening and
 physical-device acceptance remain separate. No subjective quality guarantee
 is inferred from numerical tests. The reviewer exposes conservative level
@@ -116,7 +116,8 @@ No OEM/V16 patch data included. Recipe source is under source; recipes.json
 contains editable expanded data. Reproduction uses the FMER source repository
 and its current host renderer: https://github.com/Nacsez/FMER
 Audio analysis additionally uses NumPy2.4.3. Playback needs only a browser.
-Read DESIGN-AND-WORKFLOW.md and the two engine-design notes for full scope.
+Read DESIGN-AND-WORKFLOW.md for the original design context and the two engine
+design notes for synthesis details. manifest.json is this edition's exact catalog.
 
 checksums.json covers every included file except itself. Review JSON that you
 export later is your own working document and is not part of those checksums.

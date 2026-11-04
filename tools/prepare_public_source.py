@@ -53,5 +53,5 @@ def prepare(out,firmware=734):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--out',type=Path,required=True)
-    p.add_argument('--firmware',type=int,choices=(734,735),default=734)
+    p.add_argument('--firmware',type=int,choices=(734,735,736),default=734)
     args=p.parse_args();prepare(args.out,args.firmware)

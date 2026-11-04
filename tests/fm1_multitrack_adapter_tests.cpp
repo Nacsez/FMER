@@ -800,6 +800,32 @@ void arp_respects_split_midi_mute(){
     check(sent(0x80,12,72)>=1 && sent(0x90,12,72)==attacks,"running mixer mute gates arp MIDI");
 }
 
+void live_fx_edit_stop_decay() {
+    reset();auto s=scene(16);s.controls.value[FMER_TEMPO]=300;restore(s);
+    auto c=controls();
+    for(unsigned id:{FMER_DRIVE,FMER_CHORUS,FMER_DELAY,FMER_REVERB,FMER_PHASER,FMER_FX_RESONANCE,FMER_REVERB_DECAY})c.value[id]=100;
+    c.value[FMER_FEEDBACK]=85;c.value[FMER_DELAY_MS]=20;c.value[FMER_CUTOFF]=1300;apply(c);
+    std::uint32_t before[7]{};fmer_dsp_output_metrics(before);
+    const auto allocations_before=adapter_multitrack_allocations;
+    check(fmer_dsp_transport(FMER_TRANSPORT_PLAY)!=0,"FX stress starts four real patterns");
+    double active_energy=0;
+    for(unsigned edit=0;edit<120;++edit) {
+        c=controls();c.value[FMER_REVERB_MODEL]=static_cast<std::uint16_t>(edit%4);
+        c.value[FMER_DELAY_MODEL]=static_cast<std::uint16_t>(edit%2);
+        c.value[FMER_FILTER_TYPE]=static_cast<std::uint16_t>(edit%3);
+        c.value[FMER_CUTOFF]=static_cast<std::uint16_t>(20+(edit*163)%19980);
+        apply(c);check(fmer_dsp_transport(fmer_fx_command(edit%6,edit%2?1:-1))!=0,"live FX order accepted during four-track playback");
+        active_energy+=render(4410);
+    }
+    check(active_energy>.01,"stress actually exercises audible patterns");
+    check(fmer_dsp_transport(FMER_TRANSPORT_STOP)!=0,"FX stress Stop accepted");
+    render(44100*39);const auto final_energy=render(44100);
+    check(final_energy/44100<1e-8,"stopped multitrack FX decay below -80 dBFS RMS without panic");
+    std::uint32_t after[7]{};fmer_dsp_output_metrics(after);
+    check(after[2]==before[2],"live multi-pattern FX edits require no nonfinite recovery");
+    check(adapter_multitrack_allocations==allocations_before,"multi-pattern FX edit/Stop stress allocates nothing");
+    fmer_dsp_panic();check(render(4096)==0,"panic removes every remaining pattern/effect contribution");
+}
 }
 int main() {
     try {
@@ -838,6 +864,7 @@ int main() {
         run("fx_bypass_is_actual_audio_routing",fx_bypass_is_actual_audio_routing);
         run("direct_edit_workflow_and_undo",direct_edit_workflow_and_undo);
         run("silent_countin_shared_downbeat",silent_countin_shared_downbeat);
+        run("live_fx_edit_stop_decay",live_fx_edit_stop_decay);
         std::cout<<"multitrack adapter failures="<<failures<<'\n';return failures?1:0;
     }catch(const std::exception& e){std::cerr<<"multitrack adapter setup failure: "<<e.what()<<'\n';return 1;}
 }

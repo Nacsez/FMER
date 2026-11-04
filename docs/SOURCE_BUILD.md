@@ -37,11 +37,50 @@ use Playwright and a local Chromium browser via `tools/export_release_media.py`.
 All image sources are local; no device access or hosted asset is needed.
 
 The portable Windows build uses the pinned official Python embeddable runtime
-and Windows .NET Framework compiler. `tools/build_companion_portable.py --out
-<new-directory>` builds the launcher, copies the reviewed runtime and includes
-defaults, help, firmware, source and notices. It does not download missing
-prerequisites. `evidence/python-portable-runtime.json` identifies the runtime.
-The companion uses a local browser interface; no hosted website is required.
+and Windows .NET Framework compiler. Build the recovery helper below before
+packaging. `tools/build_companion_portable.py` builds the launcher, copies the
+reviewed runtime and includes defaults, Help, firmware, source and notices. It
+does not download missing prerequisites. `evidence/python-portable-runtime.json`
+identifies the runtime. The companion uses a local browser interface; no hosted
+website is required.
+
+## Source-built recovery helper
+
+Companion's separate Original V16 recovery workflow requires the reviewed RAM
+helper. Its MIT-licensed sources, license and file-by-file provenance are included
+under [third_party/m_bootloader](../third_party/m_bootloader/README.md). The
+generated binary is not checked into the source repository; a private ROM or
+vendor executable is not a substitute.
+
+Obtain the pinned external JieLi pi32v2 r3 compiler described in
+`evidence/target-toolchain.json` before building. Its licensing remains separate.
+The following commands work offline with that toolchain already present and do
+not connect to hardware, enter recovery or write an instrument:
+
+```text
+python tools/build_rom_source.py --toolchain <pinned-pi32-directory> --out artifacts/build/rom-source
+python tools/build_companion_portable.py --out <new-portable-directory> --recovery-helper artifacts/build/rom-source/loader.bin
+```
+
+Use a new output directory for each build. The helper builder checks the source
+provenance and compiler pins, compiles the retained source subset and records its
+output. The required `loader.bin` SHA-256 is:
+
+```text
+7286e044586ba693d0c3bacd4a05aa44cee090dd30c085caebe0db8421000794
+```
+
+For a source-tree Companion run, create `recovery/` and copy that exact
+`loader.bin` to `recovery/rom-source-loader.bin`. This is also the portable
+builder's default location when `--recovery-helper` is omitted. The builder
+validates the pin before packaging, and Companion checks it before entering
+recovery. Do not update the pin to accept an unreviewed helper.
+
+The portable ZIP includes the helper, its MIT notice/provenance and its
+Corresponding Source. End users do not install a compiler, Python or a separate
+reader. Compiling the helper is not firmware migration qualification: the
+separate source/layout, backup, write-plan and startup checks still apply. Read
+[Installation and recovery](release/INSTALLATION_736.md) for the supported scope.
 
 ## FM-1 target
 
@@ -60,6 +99,21 @@ device-specific dumps are not distributed. The firmware's original source,
 generated header inputs, linker script and packaging/loader scripts are
 included. Review `firmware/fm1/loader/PROVENANCE.json`, compatibility.h and write_policy.h before
 building or modifying the updater.
+
+For the 736 revision 2 Bluetooth-enabled target, run this exact option set from
+the supplied source root, replacing the two prerequisite paths and using a fresh
+output directory:
+
+```text
+python tools/build_fm1_candidate.py --toolchain-root <pinned-pi32-directory> --libcxx-root <pinned-libcxx-directory> --out artifacts/build/fm1-736-r2 --runtime source --usb-product FMER --bluetooth-midi
+```
+
+The curated Felucca source is included at the builder's default upstream path.
+`--bluetooth-midi` selects the radio-enabled image; omitting it builds the radio-off
+variant. `--usb-product FMER` selects the release USB identity instead of the
+development default. Both options, the pinned compiler and headers, and the
+matching source snapshot are required when reproducing that target. A successful
+compile does not authorize installation or establish Bluetooth qualification.
 
 The target build outputs an ELF and map, not automatically a qualified release.
 Use the existing package/loader validation and preservation tests before any

@@ -24,8 +24,8 @@ import library
 import sandbox
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = 'FMER Expressions 2'
-DATE = '2026-10-24T00:00:00+00:00'
+VERSION = 'FMER Expressions 3'
+DATE = '2026-10-30T00:00:00+00:00'
 GROUPS = ('percussion', 'bass', 'keys', 'winds', 'leads', 'pads', 'textures')
 SOUND_CONTROLS = set(range(145)) | set(range(145, 153)) | {159} | set(range(160, 178)) | {194}
 
@@ -43,9 +43,10 @@ def recipes():
     import sound_collection_fm
     import sound_collection_va
     from sound_collection_revision2 import revise
-    rows = revise(sound_collection_fm.recipes() + sound_collection_va.recipes())
-    if len(rows) != 192 or len({r['id'] for r in rows}) != 192 or len({r['name'] for r in rows}) != 192:
-        raise ValueError('Expected 192 distinct instrument identities and device names')
+    import sound_collection_revision3
+    rows = revise(sound_collection_fm.recipes() + sound_collection_va.recipes()) + sound_collection_revision3.recipes()
+    if len(rows) != 224 or len({r['id'] for r in rows}) != 224 or len({r['name'] for r in rows}) != 224:
+        raise ValueError('Expected 224 distinct instrument identities and device names')
     for row in rows:
         if not re.fullmatch(r'(fm|va)_[a-z0-9_]+', row['id']):
             raise ValueError('Unsafe instrument identifier')
@@ -94,32 +95,15 @@ def make_entry(recipe, template):
 
 def collections(rows):
     selection=ROOT/'tools/sound_collection_selection.json'
-    if selection.is_file():
-        selected=json.loads(selection.read_text(encoding='utf8'))
-        if selected['library_version']!=VERSION:raise ValueError('Stale curated selection')
-        return deepcopy(selected['profiles'])
-    grouped = {(engine, group): [r['id'] for r in rows if r['id'].startswith(engine+'_') and r['group'] == group]
-               for engine in ('fm', 'va') for group in GROUPS}
-    b_bass = grouped['fm', 'bass'][:8] + grouped['va', 'bass'][:8]
-    b = grouped['fm', 'percussion'] + grouped['va', 'percussion'] + b_bass
-    c = grouped['fm', 'bass'][8:] + grouped['va', 'bass'][8:] + grouped['fm', 'leads'] + grouped['va', 'leads'] + grouped['fm', 'keys'] + grouped['va', 'keys']
-    d = grouped['fm', 'pads'] + grouped['va', 'pads'] + grouped['fm', 'textures'] + grouped['fm', 'winds']
-    a = []
-    for engine, counts in [('fm', (8,4,6,6,3,3,2)), ('va', (6,5,5,0,8,8,0))]:
-        for group, count in zip(GROUPS, counts):
-            choices = grouped[engine, group]
-            # Spread the balanced bank across each role, not just its first
-            # neighboring variations. Owner curation can replace any slot.
-            a.extend(choices[(i*len(choices))//count] for i in range(count))
-    result = [dict(id=letter, title=title, description=desc, patch_ids=ids) for letter,title,desc,ids in [
-        ('A','A / Spectrum','Balanced proposed default: 32 FM and 32 VA instruments, from rhythm to atmosphere.',a),
-        ('B','B / Rhythm','48 percussion voices and 16 basses. Electronic, tuned, noisy and metallic rhythm colors.',b),
-        ('C','C / Voltage','Leads, arpeggio voices, keys, mallets and the remaining bass characters.',c),
-        ('D','D / Atmosphere','Pads, evolving textures, experimental voices and expressive winds for ambient arrangements.',d)]]
-    if any(len(x['patch_ids']) != 64 or len(set(x['patch_ids'])) != 64 for x in result):
-        raise ValueError('Each initial collection must contain64 distinct sounds')
-    if set.union(*(set(x['patch_ids']) for x in result)) != {r['id'] for r in rows}:
-        raise ValueError('At least one instrument is absent from every collection')
+    selected=json.loads(selection.read_text(encoding='utf8'))
+    if selected['library_version']!=VERSION:raise ValueError('Stale curated selection')
+    result=deepcopy(selected['profiles'])
+    if [p['id'] for p in result]!=['A','C','D','B','E']:
+        raise ValueError('Expected the five reviewed collection identities in display order')
+    if any(len(p['patch_ids'])!=64 or len(set(p['patch_ids']))!=64 for p in result):
+        raise ValueError('Each initial collection must contain 64 distinct sounds')
+    if set.union(*(set(p['patch_ids']) for p in result))!={r['id'] for r in rows}:
+        raise ValueError('Collections must cover exactly the authored instrument catalog')
     return result
 
 
@@ -127,8 +111,8 @@ def apply_curation(profiles, rows, curation):
     if not isinstance(curation, dict) or curation.get('format') != 'FMER-SOUND-CURATION' or curation.get('schema') != 1 or curation.get('library_version') != VERSION:
         raise ValueError('Curation belongs to a different library/version')
     source = curation.get('collections')
-    if not isinstance(source, dict) or set(source) != {'A','B','C','D'}:
-        raise ValueError('Curation requires exactly four collections')
+    if not isinstance(source, dict) or set(source) != {p['id'] for p in profiles}:
+        raise ValueError('Curation requires exactly the included collection identities')
     known = {r['id'] for r in rows}
     for values in source.values():
         if not isinstance(values, list) or len(values) != 64 or any(not isinstance(x,str) or x not in known for x in values):
@@ -262,9 +246,9 @@ def build(output, executable, *, render=False, workers=4, curation=None):
     entries={row['id']:make_entry(row,template) for row in rows}
     lookup={row['id']:row for row in rows}
     downloads=[]
-    all_path='libraries/All 192 Instruments.fmer-catalog.json'
+    all_path=f'libraries/All {len(rows)} Instruments.fmer-catalog.json'
     dump(output/all_path,catalog(rows,entries,VERSION))
-    downloads.append(dict(label='All192 instruments / Companion catalog',path=all_path))
+    downloads.append(dict(label=f'All {len(rows)} instruments / Companion catalog',path=all_path))
     # Exact encoded parameter equality, ignoring labels, is the minimum
     # uniqueness gate. Perceptual similarity still requires human curation.
     fingerprints=[]
